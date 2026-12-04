@@ -214,6 +214,10 @@ pub fn fault_plain(p: &str) -> Option<&'static str> {
         "utf8" => "Broken characters in a command's output",
         "pipe-hold" => "A command leaves a process running",
         "index-lock" => "Git lock file left by an earlier crash",
+        "strict-control" => "No fault, strict provider (check, not in totals)",
+        "max-tokens-item" => "Cut-off tool call kept in the history",
+        "compact-500" => "Server error while compacting the conversation",
+        "compact-cut" => "Answer cut off while compacting the conversation",
         _ => return None,
     })
 }
@@ -727,7 +731,7 @@ impl<'a> Site<'a> {
                 match (ed.metric(&id), ed.result(&h.id, &id)) {
                     (Some(_), Some(r)) if ed.graded() => write!(s, r#"<td class="mono grade g{}">{:.1}</td>"#, (r.median * 10.0).round() as u32, r.median).unwrap(),
                     (Some(m), Some(r)) => write!(s, r#"<td class="mono">{} {}</td>"#, pips(m, r), esc(&val(m, r))).unwrap(),
-                    _ if ed.fault_na(&h.id, p) => s.push_str(r#"<td class="pend" title="cannot happen with this harness's API">n/a</td>"#),
+                    _ if ed.fault_na(&h.id, p) => s.push_str(if p.starts_with("compact-") { r#"<td class="pend" title="this harness never compacts the conversation">n/a</td>"# } else { r#"<td class="pend" title="cannot happen with this harness's API">n/a</td>"# }),
                     _ if ed.erratum(&h.id, &id).is_some() => write!(s, r#"<td class="pend"><a href="/editions/{}/#corrections" title="withdrawn, see correction">withdrawn</a></td>"#, esc(&ed.id)).unwrap(),
                     _ => s.push_str(r#"<td class="pend">–</td>"#),
                 }
@@ -755,6 +759,9 @@ impl<'a> Site<'a> {
             b.push_str(r#"<h2 id="crash">Crash and resume</h2><p>We kill the agent while it runs a command, then restart it the way its docs say. Does it finish the job without anyone typing? Does it run the interrupted command a second time? Running twice is harmless for tests, dangerous for a deploy, a payment or a database change.</p>"#);
             b.push_str(&self.crash_matrix(ed));
             b.push_str(r#"<h2 id="faults">Provider and network faults</h2><p>Our mock model fails on purpose after its first answer: too many requests, rejected key, overload, network cuts, silence, broken answers. Each row is one kind of failure.</p>"#);
+            if ed.metric("fault_strict-control_score").is_some() {
+                b.push_str(r#"<p>The mock is also strict, like a real provider: it rejects a history with a tool call and its result out of pairing, tool arguments that are not valid JSON, or too many cache markers. After each fault the agent gets one more normal question in the same session; if that fails, the fault scores 0. The row with no fault checks that each harness's normal history passes.</p>"#);
+            }
             b.push_str(&self.fault_matrix(ed));
         }
         if a.id == "hostile" {
