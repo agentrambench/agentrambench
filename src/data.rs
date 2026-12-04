@@ -125,6 +125,8 @@ pub struct Edition {
     pub hostile_na: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default)]
     pub hostile_group_notes: BTreeMap<String, String>,
+    #[serde(default)]
+    pub changelog: Vec<String>,
 }
 
 impl Metric {

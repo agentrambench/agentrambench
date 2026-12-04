@@ -959,11 +959,18 @@ impl<'a> Site<'a> {
             write!(b, r#"<div class="wrap"><section class="hero solo"><div><p class="eyebrow"><a href="/editions/">Editions</a> · {}</p><h1>Edition {}</h1><p class="lede">Measured {} on {} with bench <code>{}</code>. <a href="/data/agentrambench-{}.json">JSON</a>.</p></div></section>"#, if e.preliminary() { "preliminary" } else { "final" }, esc(&e.id), esc(&e.measured_span()), esc(&e.machine.cpu), esc(&e.bench_commit), esc(&e.id)).unwrap();
             b.push_str("<h2>Leaderboard</h2>");
             b.push_str(&self.scoreboard(e, ""));
+            if !e.changelog.is_empty() {
+                b.push_str(r#"<h2 id="changes">Changes since the previous edition</h2><ul>"#);
+                for c in &e.changelog {
+                    write!(b, "<li>{}</li>", esc(c)).unwrap();
+                }
+                b.push_str("</ul>");
+            }
             if !e.errata.is_empty() {
                 b.push_str(r#"<h2 id="corrections">Corrections</h2><p class="mut">Found after this edition was frozen. The published JSON is unchanged; the site no longer shows the withdrawn values.</p><ul>"#);
                 for x in &e.errata {
                     let hn = e.harnesses.iter().find(|h| h.id == x.harness).map(|h| h.name.as_str()).unwrap_or(&x.harness);
-                    write!(b, r#"<li><b>{}</b>, {}: {} <span class="mut">({})</span></li>"#, esc(hn), esc(&x.metrics.iter().map(|m| short(m, e.metric(m))).collect::<Vec<_>>().join(", ")), esc(&x.note), esc(&x.date)).unwrap();
+                    write!(b, r#"<li><b>{}</b>, {}: {} <span class="mut">({})</span></li>"#, esc(hn), esc(&x.metrics.iter().filter(|m| !m.starts_with("fault_") || m.ends_with("_done_alone")).map(|m| short(m, e.metric(m))).collect::<Vec<_>>().join(", ")), esc(&x.note), esc(&x.date)).unwrap();
                 }
                 b.push_str("</ul>");
             }
