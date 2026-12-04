@@ -103,6 +103,7 @@ thead .sticky{background:var(--soft)}
 .pips i{width:10px;height:10px;border:1.5px solid var(--line2);border-radius:3px}
 .pips i.y{background:var(--ok);border-color:var(--ok)}
 .pips i.x{background:var(--red);border-color:var(--red)}
+.pips i.h{background:linear-gradient(90deg,var(--warn) 50%,transparent 50%);border-color:var(--warn)}
 .cell-bad{color:var(--red)}
 .cell-ok{color:var(--ok)}
 .cmp{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin:20px 0 0}

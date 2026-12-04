@@ -104,7 +104,7 @@ fn runs(n: u32) -> String {
 fn pips(m: &Metric, r: &Res) -> String {
     let mut s = String::from(r#"<span class="pips" aria-hidden="true">"#);
     for v in &r.values {
-        let c = if *v == 1.0 { if m.better == "higher" { "y" } else { "x" } } else { "" };
+        let c = if *v == 1.0 { if m.better == "higher" { "y" } else { "x" } } else if m.unit == "score" && *v > 0.0 && *v < 1.0 { "h" } else { "" };
         write!(s, r#"<i class="{c}"></i>"#).unwrap();
     }
     s.push_str("</span>");
@@ -599,6 +599,39 @@ impl<'a> Site<'a> {
         self.page("/", "How much RAM does your AI agent harness eat?", "What a fleet of coding agents costs the machine: RAM and CPU per agent, idle cost, fleets up to 50 agents, kill -9 and provider outages. Claude Code, Codex CLI, opencode, Pi.", og, &b);
     }
 
+    fn interrupt_matrix(&self, ed: &Edition) -> String {
+        let modes: Vec<_> = [("stream", "Interrupt mid-answer (Esc)"), ("tool", "Interrupt mid-tool (Esc)")].into_iter().filter(|m| ed.has_data(&format!("interrupt_{}_score", m.0))).collect();
+        let mut s = String::from(r#"<div class="tbl" tabindex="0"><table><thead><tr><th scope="col" class="sticky">Harness</th>"#);
+        for (_, t) in &modes {
+            write!(s, r#"<th scope="col">{}</th>"#, esc(t)).unwrap();
+        }
+        s.push_str("</tr></thead><tbody>");
+        for h in ed.measured() {
+            write!(s, r#"<tr><th scope="row" class="sticky"><span class="sw" style="background:{}"></span><a href="/harness/{}/">{}</a></th>"#, color(ed, &h.id, 0), hslug(h), esc(&h.name)).unwrap();
+            for (m, _) in &modes {
+                let id = format!("interrupt_{m}_score");
+                let (Some(mm), Some(r)) = (ed.metric(&id), ed.result(&h.id, &id)) else {
+                    s.push_str(r#"<td class="pend">–</td>"#);
+                    continue;
+                };
+                let mut tip = Vec::new();
+                for (k, lab) in [("stop_s", "stopped"), ("keys", "key presses"), ("tool_killed", "command stopped"), ("next_turn_ok", "next prompt ok")] {
+                    let cid = format!("interrupt_{m}_{k}");
+                    if let (Some(cm), Some(cr)) = (ed.metric(&cid), ed.result(&h.id, &cid)) {
+                        tip.push(if k == "keys" { format!("{lab}: {}", cr.median) } else { format!("{lab}: {}", val(cm, cr)) });
+                    }
+                }
+                if *m == "tool" && ed.result(&h.id, "interrupt_tool_tool_killed").is_some_and(|x| x.median < 1.0) {
+                    tip.insert(0, "turn stops; the command keeps running in the background".into());
+                }
+                write!(s, r#"<td title="{}"><span class="mono">{} {:.1}</span></td>"#, esc(&tip.join(" · ")), pips(mm, r), r.median).unwrap();
+            }
+            s.push_str("</tr>");
+        }
+        s.push_str(r#"</tbody></table></div><p class="mut" style="font-size:13px;margin-top:10px">One square per run, half filled for 0.5. Hover a cell for stop time, key presses and whether the command was stopped.</p>"#);
+        s
+    }
+
     fn crash_matrix(&self, ed: &Edition) -> String {
         let modes = [
             ("kill9", "Crash during a command", "The agent is force-killed (kill -9) during a 25 s command; the command keeps running."),
@@ -758,6 +791,10 @@ impl<'a> Site<'a> {
         if a.id == "reliability" {
             b.push_str(r#"<h2 id="crash">Crash and resume</h2><p>We kill the agent while it runs a command, then restart it the way its docs say. Does it finish the job without anyone typing? Does it run the interrupted command a second time? Running twice is harmless for tests, dangerous for a deploy, a payment or a database change.</p>"#);
             b.push_str(&self.crash_matrix(ed));
+            if ed.has_data("interrupt_stream_score") || ed.has_data("interrupt_tool_score") {
+                b.push_str(r#"<h2 id="interrupt">Interrupt (Esc)</h2><p>Two seconds into an answer, or into a 30 s command, we press the harness's documented interrupt key: Esc (OpenCode and Crush ask for a second Esc to confirm), Ctrl-C for Goose. Then we type a new prompt in the same session. Score: 1 = stopped within 2 s, nothing run again, next prompt works; 0.5 = stopped late, or the command kept running; 0 = the next prompt fails.</p>"#);
+                b.push_str(&self.interrupt_matrix(ed));
+            }
             b.push_str(r#"<h2 id="faults">Provider and network faults</h2><p>Our mock model fails on purpose after its first answer: too many requests, rejected key, overload, network cuts, silence, broken answers. Each row is one kind of failure.</p>"#);
             if ed.metric("fault_strict-control_score").is_some() {
                 b.push_str(r#"<p>The mock is also strict, like a real provider: it rejects a history with a tool call and its result out of pairing, tool arguments that are not valid JSON, or too many cache markers. After each fault the agent gets one more normal question in the same session; if that fails, the fault scores 0. The row with no fault checks that each harness's normal history passes.</p>"#);
@@ -769,7 +806,7 @@ impl<'a> Site<'a> {
             b.push_str(&self.hostile_groups(ed));
             b.push_str(&self.hostile_matrix(ed));
         }
-        let mut ms: Vec<&Metric> = ed.metrics.iter().filter(|m| m.axis == a.id && !(a.id == "reliability" && (m.id.starts_with("crash_") || m.id.starts_with("fault_"))) && !m.id.starts_with("hostile_") || m.axis == "governance" && a.id == "governance" && m.id.ends_with("_leak")).collect();
+        let mut ms: Vec<&Metric> = ed.metrics.iter().filter(|m| m.axis == a.id && !(a.id == "reliability" && (m.id.starts_with("crash_") || m.id.starts_with("fault_") || m.id.starts_with("interrupt_"))) && !m.id.starts_with("hostile_") || m.axis == "governance" && a.id == "governance" && m.id.ends_with("_leak")).collect();
         ms.sort_by_key(|m| !m.headline);
         let cards: Vec<String> = ms.iter().filter_map(|m| self.bar_card(ed, &m.id, &short(&m.id, Some(m)), "", "")).collect();
         let pending: Vec<&str> = ms.iter().filter(|m| ed.ranking(&m.id).is_empty()).map(|m| m.label.as_str()).collect();
@@ -781,7 +818,7 @@ impl<'a> Site<'a> {
             write!(b, r#"<p class="mut" style="font-size:14px;margin-top:16px">No run yet in this edition: {}.</p>"#, esc(&pending.join("; "))).unwrap();
         }
         if a.id == "reliability" {
-            for m in ed.metrics.iter().filter(|m| m.id.starts_with("crash_") || m.id.starts_with("fault_")) {
+            for m in ed.metrics.iter().filter(|m| m.id.starts_with("crash_") || m.id.starts_with("fault_") || m.id.starts_with("interrupt_")) {
                 write!(b, r#"<span id="{}"></span>"#, esc(&m.id)).unwrap();
             }
         }
