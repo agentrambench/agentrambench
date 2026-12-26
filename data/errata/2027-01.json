@@ -1,3 +1,4 @@
 [
- {"harness": "all", "metrics": ["task_uncached_ktok"], "date": "2026-12-26", "note": "Withdrawn: the test's cache estimate depended on the order in which each harness writes the parts of its request, which real providers ignore. Six of the seven harnesses looked worse than they are, and the ranking was wrong. Corrected in the next edition."}
+ {"harness": "all", "metrics": ["task_uncached_ktok"], "date": "2026-12-26", "note": "Withdrawn: the test's cache estimate depended on the order in which each harness writes the parts of its request, which real providers ignore. Six of the seven harnesses looked worse than they are, and the ranking was wrong. Corrected in the next edition."},
+ {"harness": "all", "metrics": ["burst_work_turn_s_p50", "burst_work_turn_s_p90", "burst_work_turn_inflation"], "date": "2026-12-26", "note": "Withdrawn: the simulated model waits longer when more of a request is not cached, and the same wrong cache estimate made it wait up to 7 seconds longer per task for some harnesses than for others. RAM and CPU figures are not affected. Re-measured in the next edition."}
 ]

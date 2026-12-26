@@ -814,8 +814,9 @@ impl<'a> Site<'a> {
             b.push_str(if a.id == "reliability" { r#"<h2 id="quota">Shared quota</h2>"# } else { "<h2>Measurements</h2>" });
             write!(b, r#"<div class="grid two">{}</div>"#, cards.join("")).unwrap();
         }
-        for m in ms.iter().filter(|m| ed.withdrawn(&m.id)) {
-            write!(b, r#"<p id="{}" class="mut" style="font-size:14px;margin-top:16px"><b>{}</b>: withdrawn for all harnesses, <a href="/editions/{}/#corrections">see the correction</a>.</p>"#, esc(&m.id), esc(&short(&m.id, Some(m))), esc(&ed.id)).unwrap();
+        let wd: Vec<String> = ms.iter().filter(|m| ed.withdrawn(&m.id)).map(|m| format!(r#"<b id="{}">{}</b>"#, esc(&m.id), esc(&short(&m.id, Some(m))))).collect();
+        if !wd.is_empty() {
+            write!(b, r#"<p class="mut" style="font-size:14px;margin-top:16px">Withdrawn for all harnesses: {}. <a href="/editions/{}/#corrections">See the correction</a>.</p>"#, wd.join("; "), esc(&ed.id)).unwrap();
         }
         if !pending.is_empty() {
             write!(b, r#"<p class="mut" style="font-size:14px;margin-top:16px">No run yet in this edition: {}.</p>"#, esc(&pending.join("; "))).unwrap();
@@ -935,7 +936,7 @@ impl<'a> Site<'a> {
         b.push_str(r#"<h2>Scenarios</h2><ul>
 <li><b>Fixed task.</b> One agent fixes a failing test in a small Python project: read, edit, run tests, answer. Peak private RAM, CPU, start-up time, request count and size.</li>
 <li><b>Fleet after work.</b> 5, 10, 25 or 50 interactive agents in one tmux server. Each does a task (20 file reads and a written report), then waits 1 hour. Memory read right after the task and at 5, 15, 30 and 60 min, split into agent, terminal and launched commands. Processor use and network traffic while waiting, disk state. 50 is the most we tried; opencode overflowed our 20 GiB limit at 50 and was measured at 25.</li>
-<li><b>All at once.</b> After the wait, every agent gets the same 3-step task at the same second: CPU per agent and task time, compared with one agent alone.</li>
+<li><b>All at once.</b> Each agent first reads 20 files, then all get the same 15-step task at the same second: peak RAM and CPU per agent. Edition 2026-11 used a 3-step task.</li>
 <li><b>Long session.</b> One agent makes 300 tool calls (about 1 million tokens of history, each harness compacting by its default), then waits 5 min. Memory during and after.</li>
 <li><b>Reopened session.</b> The same work (5, 60 or 300 file reads) is done without a screen, the agent is killed, then the session is reopened in the normal interactive interface. Memory after reopening, after one task and 5 min later. The first request after reopening is checked to contain the history.</li>
 <li><b>Fresh start.</b> 5 agents, one short task (about 320 KB of tool output), then 5 min waiting. The lightest case; kept for comparison.</li>
@@ -948,7 +949,11 @@ impl<'a> Site<'a> {
         b.push_str(r#"<h2>How numbers are reported</h2><ul><li>When a cell has several runs, the big number is the middle value (median), with lowest–highest and every value in the JSON. Many fleet cells have one run; the leaderboard shows the run count in each cell. Rates show one square per run.</li><li>Memory is private (anonymous) memory from the cgroup: what an extra agent really adds. RSS counts shared libraries once per process and is shown only as a secondary metric.</li><li>The leaderboard is ordered by private RAM per agent while all agents work at once, terminal and launched commands included, at the largest fleet size every harness ran. RAM 1 hour after work is on the <a href="/resources/">Resources</a> page. Per-hour figures come from the 1-hour wait, never scaled up from shorter windows. Not a weighted score. There is no overall score.</li><li>Network bytes are a lower bound (socket sampling every 2 s). Token counts are request bytes / 4, an estimate, not a tokenizer.</li><li>Ranks are per metric. Ties share a rank.</li></ul>"#);
         b.push_str(r#"<h2>Every metric in this edition</h2><div class="tbl" tabindex="0"><table><thead><tr><th scope="col" class="sticky">Metric</th><th scope="col">Axis</th><th scope="col">Better</th><th scope="col">How</th></tr></thead><tbody>"#);
         for mm in &ed.metrics {
-            write!(b, r#"<tr><th scope="row" class="sticky" style="white-space:normal;font-weight:400">{}<span class="ver">{}</span></th><td>{}</td><td>{}</td><td style="font-size:13px">{}</td></tr>"#, esc(&(short(&mm.id, Some(mm)) + if ed.withdrawn(&mm.id) { " (withdrawn)" } else { "" })), esc(&mm.id), axis_of(&mm.axis).title, esc(&mm.better), esc(&[plain(&mm.id).map(|p| p.1.to_string()).unwrap_or_else(|| mm.label.clone()), mm.note.clone().unwrap_or_default()].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" "))).unwrap();
+            if ed.withdrawn(&mm.id) {
+                write!(b, r#"<tr><th scope="row" class="sticky" style="white-space:normal;font-weight:400">{}<span class="ver">{}</span></th><td>{}</td><td>{}</td><td style="font-size:13px">Withdrawn, <a href="/editions/{}/#corrections">see the correction</a>.</td></tr>"#, esc(&short(&mm.id, Some(mm))), esc(&mm.id), axis_of(&mm.axis).title, esc(&mm.better), esc(&ed.id)).unwrap();
+                continue;
+            }
+            write!(b, r#"<tr><th scope="row" class="sticky" style="white-space:normal;font-weight:400">{}<span class="ver">{}</span></th><td>{}</td><td>{}</td><td style="font-size:13px">{}</td></tr>"#, esc(&short(&mm.id, Some(mm))), esc(&mm.id), axis_of(&mm.axis).title, esc(&mm.better), esc(&[plain(&mm.id).map(|p| p.1.to_string()).unwrap_or_else(|| mm.label.clone()), mm.note.clone().unwrap_or_default()].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" "))).unwrap();
         }
         b.push_str("</tbody></table></div>");
         b.push_str(r#"<h2>Related work</h2>"#);
