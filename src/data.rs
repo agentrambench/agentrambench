@@ -34,6 +34,9 @@ pub struct Erratum {
     pub metrics: Vec<String>,
     pub date: String,
     pub note: String,
+    #[serde(default)]
+    pub keep: bool,
+    pub title: Option<String>,
 }
 
 impl Erratum {
@@ -159,7 +162,7 @@ impl Edition {
             let txt = std::fs::read_to_string(&ep).map_err(|x| format!("{}: {x}", ep.display()))?;
             e.errata = serde_json::from_str(&txt).map_err(|x| format!("{}: {x}", ep.display()))?;
             let er = e.errata.clone();
-            e.results.retain(|r| !er.iter().any(|x| x.covers(&r.harness) && x.metrics.contains(&r.metric)));
+            e.results.retain(|r| !er.iter().any(|x| !x.keep && x.covers(&r.harness) && x.metrics.contains(&r.metric)));
         }
         let sd = path.parent().and_then(|d| d.parent()).map(|d| d.join("selfrun").join(&e.id));
         if let Some(Ok(rd)) = sd.map(std::fs::read_dir) {
@@ -185,11 +188,15 @@ impl Edition {
     }
 
     pub fn withdrawn(&self, metric: &str) -> bool {
-        self.errata.iter().any(|x| x.harness == "all" && x.metrics.iter().any(|m| m == metric))
+        self.errata.iter().any(|x| !x.keep && x.harness == "all" && x.metrics.iter().any(|m| m == metric))
+    }
+
+    pub fn caution(&self, harness: &str, metric: &str) -> Option<&str> {
+        self.errata.iter().find(|x| x.keep && x.covers(harness) && x.metrics.iter().any(|m| m == metric)).map(|x| x.note.trim_start_matches("Still shown, but "))
     }
 
     pub fn erratum(&self, harness: &str, metric: &str) -> Option<&Erratum> {
-        self.errata.iter().find(|x| x.covers(harness) && x.metrics.iter().any(|m| m == metric))
+        self.errata.iter().find(|x| !x.keep && x.covers(harness) && x.metrics.iter().any(|m| m == metric))
     }
 
     pub fn gap(&self, harness: &str, metric: &str) -> Option<&str> {

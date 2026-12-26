@@ -239,6 +239,9 @@ pub fn short(id: &str, m: Option<&Metric>) -> String {
     if let Some(f) = id.strip_prefix("fault_").and_then(|x| x.strip_suffix("_done_alone")).and_then(fault_plain) {
         return format!("{f}: finished alone");
     }
+    if let Some(f) = id.strip_prefix("fault_").and_then(|x| x.strip_suffix("_recovery_s")).and_then(fault_plain) {
+        return format!("{f}: recovery time");
+    }
     m.map(|m| m.label.clone()).unwrap_or_else(|| id.to_string())
 }
 
@@ -902,10 +905,13 @@ impl<'a> Site<'a> {
                 let me = if tied { "–".to_string() } else { format!("{me} of {}", rk.len()) };
                 let p = if m.unit == "rate" && is_binary(r) { pips(m, r) + " " } else { String::new() };
                 let anchor = if a.id == "reliability" && m.id.starts_with("crash_") { "crash".to_string() } else if m.id.starts_with("fault_") { "faults".to_string() } else { m.id.clone() };
-                write!(b, r#"<tr><th scope="row" class="sticky" style="white-space:normal;font-weight:400"><a href="/{}/#{}">{}</a></th><td class="n"><span class="v">{p}{}</span><span class="sp">{}</span></td><td class="n">{me}</td><td class="n mut">{}</td></tr>"#, a.slug, esc(&anchor), esc(&short(&m.id, Some(m))), esc(&val(m, r)), esc(&spread(m, r)), esc(&best)).unwrap();
+                write!(b, r#"<tr><th scope="row" class="sticky" style="white-space:normal;font-weight:400"><a href="/{}/#{}">{}</a></th><td class="n"><span class="v">{p}{}</span><span class="sp">{}</span></td><td class="n">{me}</td><td class="n mut">{}</td></tr>"#, a.slug, esc(&anchor), esc(&short(&m.id, Some(m))), esc(&val(m, r)), esc(&(spread(m, r) + if ed.caution(&h.id, &m.id).is_some() { " *" } else { "" })), esc(&best)).unwrap();
             }
         }
         b.push_str("</tbody></table></div>");
+        if let Some(n) = ed.metrics.iter().filter(|m| ed.result(&h.id, &m.id).is_some()).find_map(|m| ed.caution(&h.id, &m.id)) {
+            write!(b, r#"<p class="mut" style="font-size:14px;margin-top:10px">* Recovery times: {} <a href="/editions/{}/#corrections">See the correction</a>.</p>"#, esc(n), esc(&ed.id)).unwrap();
+        }
         let (bsvg, bw) = badge(ed, h);
         write!(b, r#"<h2>README badge</h2><div class="badge-prev"><img src="/badge/{sl}.svg" alt="AgentRAMBench badge for {n}" width="{bw}" height="20"></div><pre tabindex="0"><code>[![AgentRAMBench]({BASE}/badge/{sl}.svg)]({BASE}/harness/{sl}/)</code></pre><p class="mut" style="font-size:14px">The badge always shows the latest edition. It is a static SVG: no tracking, no script.</p></div>"#, n = esc(&h.name)).unwrap();
         let og = Og { kicker: format!("Edition {}", ed.id), title: h.name.clone(), sub: short_ver(h), stat, bars: vec![], prelim: ed.preliminary() };
@@ -1022,7 +1028,7 @@ impl<'a> Site<'a> {
                 b.push_str(r#"<h2 id="corrections">Corrections</h2><p class="mut">Found after this edition was frozen. The published JSON is unchanged; the site no longer shows the withdrawn values.</p><ul>"#);
                 for x in &e.errata {
                     let hn = if x.harness == "all" { "All harnesses" } else { e.harnesses.iter().find(|h| h.id == x.harness).map(|h| h.name.as_str()).unwrap_or(&x.harness) };
-                    write!(b, r#"<li><b>{}</b>, {}: {} <span class="mut">({})</span></li>"#, esc(hn), esc(&x.metrics.iter().filter(|m| !m.starts_with("fault_") || m.ends_with("_done_alone")).map(|m| short(m, e.metric(m))).collect::<Vec<_>>().join(", ")), esc(&x.note), esc(&x.date)).unwrap();
+                    write!(b, r#"<li><b>{}</b>, {}: {} <span class="mut">({})</span></li>"#, esc(hn), esc(&x.title.clone().unwrap_or_else(|| x.metrics.iter().filter(|m| !m.starts_with("fault_") || m.ends_with("_done_alone") || m.ends_with("_recovery_s")).map(|m| short(m, e.metric(m))).collect::<Vec<_>>().join(", "))), esc(&x.note), esc(&x.date)).unwrap();
                 }
                 b.push_str("</ul>");
             }
