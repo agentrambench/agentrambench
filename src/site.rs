@@ -70,7 +70,7 @@ pub fn val(m: &Metric, r: &Res) -> String {
 
 fn spread(m: &Metric, r: &Res) -> String {
     let runs = if r.runs == 1 { "1 run".to_string() } else { format!("{} runs", r.runs) };
-    let mut n = if r.n_agents > 1 && m.id != "fleet_max_agents_reached" { format!(" · {} agents", r.n_agents) } else { String::new() };
+    let mut n = if r.n_agents > 1 && !m.id.ends_with("_max_agents_reached") { format!(" · {} agents", r.n_agents) } else { String::new() };
     if let Some(x) = &r.stop_reason {
         n.push_str(&format!(" · stopped: {x}"));
     }
