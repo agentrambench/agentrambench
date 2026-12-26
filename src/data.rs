@@ -36,6 +36,12 @@ pub struct Erratum {
     pub note: String,
 }
 
+impl Erratum {
+    fn covers(&self, harness: &str) -> bool {
+        self.harness == "all" || self.harness == harness
+    }
+}
+
 #[derive(Deserialize, Clone)]
 pub struct Harness {
     pub id: String,
@@ -153,7 +159,7 @@ impl Edition {
             let txt = std::fs::read_to_string(&ep).map_err(|x| format!("{}: {x}", ep.display()))?;
             e.errata = serde_json::from_str(&txt).map_err(|x| format!("{}: {x}", ep.display()))?;
             let er = e.errata.clone();
-            e.results.retain(|r| !er.iter().any(|x| x.harness == r.harness && x.metrics.contains(&r.metric)));
+            e.results.retain(|r| !er.iter().any(|x| x.covers(&r.harness) && x.metrics.contains(&r.metric)));
         }
         let sd = path.parent().and_then(|d| d.parent()).map(|d| d.join("selfrun").join(&e.id));
         if let Some(Ok(rd)) = sd.map(std::fs::read_dir) {
@@ -178,8 +184,12 @@ impl Edition {
         Ok(e)
     }
 
+    pub fn withdrawn(&self, metric: &str) -> bool {
+        self.errata.iter().any(|x| x.harness == "all" && x.metrics.iter().any(|m| m == metric))
+    }
+
     pub fn erratum(&self, harness: &str, metric: &str) -> Option<&Erratum> {
-        self.errata.iter().find(|x| x.harness == harness && x.metrics.iter().any(|m| m == metric))
+        self.errata.iter().find(|x| x.covers(harness) && x.metrics.iter().any(|m| m == metric))
     }
 
     pub fn gap(&self, harness: &str, metric: &str) -> Option<&str> {

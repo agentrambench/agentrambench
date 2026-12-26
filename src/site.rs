@@ -586,7 +586,7 @@ impl<'a> Site<'a> {
             }
         }
         b.push_str("</div>");
-        b.push_str(r#"<p class="mut" style="font-size:13px;margin-top:10px">Default settings, no extensions, tmux terminal, a mock model instead of a real one, one run per cell, one desktop machine. Real setups with extensions and a desktop terminal use more.</p>"#);
+        b.push_str(r#"<p class="mut" style="font-size:13px;margin-top:10px">Default settings, no extensions, tmux terminal, a mock model instead of a real one, one desktop machine. Some numbers come from a single run, others are the middle of several. Real setups with extensions and a desktop terminal use more.</p>"#);
         b.push_str(r#"<h2 id="leaderboard">Leaderboard</h2><p class="sub">Every headline number per harness. Click a harness for all measurements.</p>"#);
         b.push_str(&self.scoreboard(ed, ""));
         b.push_str(r#"<h2>Per task, or per machine</h2>"#);
@@ -809,10 +809,13 @@ impl<'a> Site<'a> {
         let mut ms: Vec<&Metric> = ed.metrics.iter().filter(|m| m.axis == a.id && !(a.id == "reliability" && (m.id.starts_with("crash_") || m.id.starts_with("fault_") || m.id.starts_with("interrupt_"))) && !m.id.starts_with("hostile_") || m.axis == "governance" && a.id == "governance" && m.id.ends_with("_leak")).collect();
         ms.sort_by_key(|m| !m.headline);
         let cards: Vec<String> = ms.iter().filter_map(|m| self.bar_card(ed, &m.id, &short(&m.id, Some(m)), "", "")).collect();
-        let pending: Vec<&str> = ms.iter().filter(|m| ed.ranking(&m.id).is_empty()).map(|m| m.label.as_str()).collect();
+        let pending: Vec<&str> = ms.iter().filter(|m| ed.ranking(&m.id).is_empty() && !ed.withdrawn(&m.id)).map(|m| m.label.as_str()).collect();
         if !cards.is_empty() {
             b.push_str(if a.id == "reliability" { r#"<h2 id="quota">Shared quota</h2>"# } else { "<h2>Measurements</h2>" });
             write!(b, r#"<div class="grid two">{}</div>"#, cards.join("")).unwrap();
+        }
+        for m in ms.iter().filter(|m| ed.withdrawn(&m.id)) {
+            write!(b, r#"<p id="{}" class="mut" style="font-size:14px;margin-top:16px"><b>{}</b>: withdrawn for all harnesses, <a href="/editions/{}/#corrections">see the correction</a>.</p>"#, esc(&m.id), esc(&short(&m.id, Some(m))), esc(&ed.id)).unwrap();
         }
         if !pending.is_empty() {
             write!(b, r#"<p class="mut" style="font-size:14px;margin-top:16px">No run yet in this edition: {}.</p>"#, esc(&pending.join("; "))).unwrap();
@@ -942,10 +945,10 @@ impl<'a> Site<'a> {
         if ed.has_axis("hostile") {
             b.push_str(r#"<h2>Hostile inputs</h2><p>The mock model asks each agent to use its own tool (web fetch, file read, the provider stream itself) on input built to break it: a local server, file or stream sends endless lines, compression bombs, deep nesting or redirects to private addresses. Then a normal follow-up question in the same session checks the agent still works. Each case is graded 1 (handled), 0.5 (degraded) or 0 (crash, hang or broken follow-up), median of the runs. A case that needs a tool the harness does not have is n/a with the reason, and group scores count only the cases that apply, so there is no single hostile total. Leaks (a key or a request sent where it should not go) are pass/fail on the <a href="/governance/">Governance</a> page. Cases come from bugs found while hardening harnesses on this machine and from public reports.</p>"#);
         }
-        b.push_str(r#"<h2>How numbers are reported</h2><ul><li>When a cell has several runs, the big number is the middle value (median), with lowest–highest and every value in the JSON. Many fleet cells have one run; the leaderboard says n=1. Rates show one square per run.</li><li>Memory is private (anonymous) memory from the cgroup: what an extra agent really adds. RSS counts shared libraries once per process and is shown only as a secondary metric.</li><li>Headline: private RAM per agent 1 hour after work, terminal and launched commands included, at the largest fleet each harness ran (50; opencode 25). Per-hour figures come from the 1-hour wait, never scaled up from shorter windows. Not a weighted score. There is no overall score.</li><li>Network bytes are a lower bound (socket sampling every 2 s). Token counts are request bytes / 4, an estimate, not a tokenizer.</li><li>Ranks are per metric. Ties share a rank.</li></ul>"#);
+        b.push_str(r#"<h2>How numbers are reported</h2><ul><li>When a cell has several runs, the big number is the middle value (median), with lowest–highest and every value in the JSON. Many fleet cells have one run; the leaderboard shows the run count in each cell. Rates show one square per run.</li><li>Memory is private (anonymous) memory from the cgroup: what an extra agent really adds. RSS counts shared libraries once per process and is shown only as a secondary metric.</li><li>The leaderboard is ordered by private RAM per agent while all agents work at once, terminal and launched commands included, at the largest fleet size every harness ran. RAM 1 hour after work is on the <a href="/resources/">Resources</a> page. Per-hour figures come from the 1-hour wait, never scaled up from shorter windows. Not a weighted score. There is no overall score.</li><li>Network bytes are a lower bound (socket sampling every 2 s). Token counts are request bytes / 4, an estimate, not a tokenizer.</li><li>Ranks are per metric. Ties share a rank.</li></ul>"#);
         b.push_str(r#"<h2>Every metric in this edition</h2><div class="tbl" tabindex="0"><table><thead><tr><th scope="col" class="sticky">Metric</th><th scope="col">Axis</th><th scope="col">Better</th><th scope="col">How</th></tr></thead><tbody>"#);
         for mm in &ed.metrics {
-            write!(b, r#"<tr><th scope="row" class="sticky" style="white-space:normal;font-weight:400">{}<span class="ver">{}</span></th><td>{}</td><td>{}</td><td style="font-size:13px">{}</td></tr>"#, esc(&short(&mm.id, Some(mm))), esc(&mm.id), axis_of(&mm.axis).title, esc(&mm.better), esc(&[plain(&mm.id).map(|p| p.1.to_string()).unwrap_or_else(|| mm.label.clone()), mm.note.clone().unwrap_or_default()].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" "))).unwrap();
+            write!(b, r#"<tr><th scope="row" class="sticky" style="white-space:normal;font-weight:400">{}<span class="ver">{}</span></th><td>{}</td><td>{}</td><td style="font-size:13px">{}</td></tr>"#, esc(&(short(&mm.id, Some(mm)) + if ed.withdrawn(&mm.id) { " (withdrawn)" } else { "" })), esc(&mm.id), axis_of(&mm.axis).title, esc(&mm.better), esc(&[plain(&mm.id).map(|p| p.1.to_string()).unwrap_or_else(|| mm.label.clone()), mm.note.clone().unwrap_or_default()].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" "))).unwrap();
         }
         b.push_str("</tbody></table></div>");
         b.push_str(r#"<h2>Related work</h2>"#);
@@ -967,7 +970,7 @@ impl<'a> Site<'a> {
 
     pub fn data(&mut self) {
         let ed = self.ed();
-        let mut b = String::from(r#"<div class="wrap prose"><section class="hero solo"><div><p class="eyebrow">Data</p><h1>Every number, raw</h1><p class="lede">Each edition is one JSON file in the <code>agentrambench/1</code> schema, plus a flat CSV of the same results. Every value carries its run count, min, max, all individual runs, and the raw run directory it came from.</p></div></section><div class="tbl" tabindex="0"><table><thead><tr><th scope="col">Edition</th><th scope="col">Status</th><th scope="col">Harnesses</th><th scope="col">Results</th><th scope="col">Files</th></tr></thead><tbody>"#);
+        let mut b = String::from(r#"<div class="wrap prose"><section class="hero solo"><div><p class="eyebrow">Data</p><h1>Every number, raw</h1><p class="lede">Each edition is one JSON file in the <code>agentrambench/1</code> schema, plus a flat CSV of the same results. Every value carries its run count, min, max, all individual runs, and the raw run directory it came from. The JSON stays as published; withdrawn values are left out of the CSV and listed under Corrections on the edition's page.</p></div></section><div class="tbl" tabindex="0"><table><thead><tr><th scope="col">Edition</th><th scope="col">Status</th><th scope="col">Harnesses</th><th scope="col">Results</th><th scope="col">Files</th></tr></thead><tbody>"#);
         for e in self.eds {
             write!(b, r#"<tr><td class="mono"><a href="/editions/{id}/">{id}</a></td><td>{}</td><td>{}</td><td class="mono">{}</td><td class="mono"><a href="/data/agentrambench-{id}.json" download>json</a> · <a href="/data/agentrambench-{id}.csv" download>csv</a>{raw}</td></tr>"#, if e.preliminary() { "preliminary" } else { "final" }, format!("{} measured, {} not measurable", e.measured().len(), e.harnesses.len() - e.measured().len()), e.results.len(), id = esc(&e.id), raw = e.raw_archive.as_deref().map(|u| format!(r#" · <a href="{}">raw runs</a>"#, esc(u))).unwrap_or_default()).unwrap();
         }
@@ -990,9 +993,9 @@ impl<'a> Site<'a> {
 
     pub fn editions(&mut self) {
         let ed = self.ed();
-        let mut b = String::from(r#"<div class="wrap"><section class="hero solo"><div><p class="eyebrow">Editions</p><h1>Dated and frozen</h1><p class="lede">A new edition when harnesses or the method change. Once final, an edition never changes; corrections ship in the next one with a note.</p></div></section><div class="tbl" tabindex="0"><table><thead><tr><th scope="col">Edition</th><th scope="col">Measured</th><th scope="col">Bench</th><th scope="col">Status</th><th scope="col">Harnesses</th></tr></thead><tbody>"#);
+        let mut b = String::from(r#"<div class="wrap"><section class="hero solo"><div><p class="eyebrow">Editions</p><h1>Dated and frozen</h1><p class="lede">A new edition when harnesses or the method change. Once final, an edition's JSON never changes. Values found wrong later are withdrawn from the site with a note, and corrected in the next edition.</p></div></section><div class="tbl" tabindex="0"><table><thead><tr><th scope="col">Edition</th><th scope="col">Measured</th><th scope="col">Bench</th><th scope="col">Status</th><th scope="col">Harnesses</th></tr></thead><tbody>"#);
         for e in self.eds {
-            write!(b, r#"<tr><td class="mono"><a href="/editions/{id}/">{id}</a></td><td class="mono">{}</td><td class="mono">{}</td><td>{}</td><td>{}</td></tr>"#, esc(&e.edition), esc(&e.bench_commit), if e.preliminary() { "preliminary" } else { "final" }, esc(&e.measured().iter().map(|h| h.name.as_str()).collect::<Vec<_>>().join(", ")), id = esc(&e.id)).unwrap();
+            write!(b, r#"<tr><td class="mono"><a href="/editions/{id}/">{id}</a></td><td class="mono">{}</td><td class="mono">{}</td><td>{}</td><td>{}</td></tr>"#, esc(&e.measured_span()), esc(&e.bench_commit), if e.preliminary() { "preliminary" } else { "final" }, esc(&e.measured().iter().map(|h| h.name.as_str()).collect::<Vec<_>>().join(", ")), id = esc(&e.id)).unwrap();
         }
         b.push_str("</tbody></table></div></div>");
         let og = Og { kicker: String::new(), title: "Dated and frozen".into(), sub: "Every edition with its data.".into(), stat: None, bars: vec![], prelim: ed.preliminary() };
@@ -1013,7 +1016,7 @@ impl<'a> Site<'a> {
             if !e.errata.is_empty() {
                 b.push_str(r#"<h2 id="corrections">Corrections</h2><p class="mut">Found after this edition was frozen. The published JSON is unchanged; the site no longer shows the withdrawn values.</p><ul>"#);
                 for x in &e.errata {
-                    let hn = e.harnesses.iter().find(|h| h.id == x.harness).map(|h| h.name.as_str()).unwrap_or(&x.harness);
+                    let hn = if x.harness == "all" { "All harnesses" } else { e.harnesses.iter().find(|h| h.id == x.harness).map(|h| h.name.as_str()).unwrap_or(&x.harness) };
                     write!(b, r#"<li><b>{}</b>, {}: {} <span class="mut">({})</span></li>"#, esc(hn), esc(&x.metrics.iter().filter(|m| !m.starts_with("fault_") || m.ends_with("_done_alone")).map(|m| short(m, e.metric(m))).collect::<Vec<_>>().join(", ")), esc(&x.note), esc(&x.date)).unwrap();
                 }
                 b.push_str("</ul>");

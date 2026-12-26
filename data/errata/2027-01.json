@@ -1,0 +1,3 @@
+[
+ {"harness": "all", "metrics": ["task_uncached_ktok"], "date": "2026-12-26", "note": "Withdrawn: the test's cache estimate depended on the order in which each harness writes the parts of its request, which real providers ignore. Six of the seven harnesses looked worse than they are, and the ranking was wrong. Corrected in the next edition."}
+]
