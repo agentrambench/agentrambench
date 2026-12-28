@@ -20,6 +20,7 @@ fn build(data: &Path, out: &Path) -> Result<(), String> {
     }
     let mut s = site::Site { eds: &eds, out: out.to_path_buf(), og: vec![], pages: vec![] };
     s.home();
+    s.use_cases();
     for a in &site::AXES {
         if a.id != "hostile" || eds[0].has_axis("hostile") {
             s.axis(a);

@@ -1,6 +1,7 @@
 use crate::site::esc;
 use std::fmt::Write;
 
+#[derive(Clone)]
 pub struct Bar {
     pub name: String,
     pub color: String,
@@ -117,9 +118,13 @@ fn rows(bs: &[Bar], aria: &str) -> String {
     s
 }
 
+pub fn row_bars(bs: &[Bar], aria: &str) -> String {
+    rows(bs, aria).replacen(r#"class="rows""#, r#"class="rows all""#, 1)
+}
+
 pub fn bars(bs: &[Bar], aria: &str) -> String {
     if bs.len() > 5 {
-        return rows(bs, aria).replacen(r#"class="rows""#, r#"class="rows all""#, 1);
+        return row_bars(bs, aria);
     }
     format!("{}{}", columns(bs, aria), rows(bs, aria))
 }

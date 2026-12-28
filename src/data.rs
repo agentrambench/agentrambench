@@ -1,6 +1,7 @@
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::OnceLock;
 
 #[derive(Deserialize, Clone, Default)]
 pub struct Machine {
@@ -95,6 +96,31 @@ pub struct Res {
     pub grow_note: Option<String>,
     pub applicable: Option<u32>,
     pub na: Option<u32>,
+    pub priced_as: Option<String>,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct ModelPrice {
+    pub model: String,
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    #[serde(default)]
+    pub cache_write: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub sources: Vec<String>,
+}
+
+#[derive(Deserialize, Clone, Default)]
+pub struct PriceBasis {
+    #[serde(default)]
+    pub prices_as_of: String,
+    #[serde(default)]
+    pub pages_read: String,
+    #[serde(default)]
+    pub models: Vec<ModelPrice>,
+    #[serde(default)]
+    pub not_documented: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -136,6 +162,10 @@ pub struct Edition {
     pub hostile_group_notes: BTreeMap<String, String>,
     #[serde(default)]
     pub changelog: Vec<String>,
+    #[serde(default)]
+    pub price_basis: PriceBasis,
+    #[serde(skip)]
+    by_metric: OnceLock<HashMap<String, Vec<usize>>>,
 }
 
 impl Metric {
@@ -222,8 +252,20 @@ impl Edition {
         self.metrics.iter().find(|m| m.id == id)
     }
 
+    /// Results of one metric. Indexed on first use: `results` must not change after that.
+    fn of(&self, metric: &str) -> Vec<&Res> {
+        let ix = self.by_metric.get_or_init(|| {
+            let mut m: HashMap<String, Vec<usize>> = HashMap::new();
+            for (i, r) in self.results.iter().enumerate() {
+                m.entry(r.metric.clone()).or_default().push(i);
+            }
+            m
+        });
+        ix.get(metric).map(|v| v.iter().map(|i| &self.results[*i]).collect()).unwrap_or_default()
+    }
+
     pub fn result(&self, harness: &str, metric: &str) -> Option<&Res> {
-        let rs: Vec<&Res> = self.results.iter().filter(|r| r.metric == metric).collect();
+        let rs = self.of(metric);
         let steps = self.common_steps(metric);
         let burst = metric.starts_with("burst_");
         let bn = if burst { self.common_n(metric) } else { None };
@@ -241,7 +283,7 @@ impl Edition {
     }
 
     pub fn common_steps(&self, metric: &str) -> Option<u32> {
-        let rs: Vec<&Res> = self.results.iter().filter(|r| r.metric == metric && r.steps.is_some() && self.ranked_id(&r.harness)).collect();
+        let rs: Vec<&Res> = self.of(metric).into_iter().filter(|r| r.steps.is_some() && self.ranked_id(&r.harness)).collect();
         let mut hs: Vec<&str> = rs.iter().map(|r| r.harness.as_str()).collect();
         hs.sort();
         hs.dedup();
@@ -252,7 +294,7 @@ impl Edition {
     }
 
     pub fn common_n(&self, metric: &str) -> Option<u32> {
-        let rs: Vec<&Res> = self.results.iter().filter(|r| r.metric == metric && r.n_agents > 1 && self.ranked_id(&r.harness)).collect();
+        let rs: Vec<&Res> = self.of(metric).into_iter().filter(|r| r.n_agents > 1 && self.ranked_id(&r.harness)).collect();
         let mut hs: Vec<&str> = rs.iter().map(|r| r.harness.as_str()).collect();
         hs.sort();
         hs.dedup();
@@ -294,16 +336,35 @@ impl Edition {
             .filter_map(|h| self.result(&h.id, metric).map(|r| (h, r)))
             .collect();
         let higher = m.better == "higher";
+        let mut sizes: BTreeMap<Option<String>, usize> = BTreeMap::new();
+        for x in &rows {
+            *sizes.entry(x.1.priced_as.clone()).or_default() += 1;
+        }
         rows.sort_by(|a, b| {
             let o = m.key(a.1).partial_cmp(&m.key(b.1)).unwrap();
-            if higher { o.reverse() } else { o }
+            sizes[&b.1.priced_as].cmp(&sizes[&a.1.priced_as]).then_with(|| a.1.priced_as.cmp(&b.1.priced_as)).then(if higher { o.reverse() } else { o })
         });
-        let mut out = Vec::new();
+        let mut out: Vec<(u32, &Harness, &Res)> = Vec::new();
+        let mut start = 0;
         for (i, (h, r)) in rows.iter().enumerate() {
-            let rank = if i > 0 && m.key(rows[i - 1].1) == m.key(r) { out.last().map(|x: &(u32, &Harness, &Res)| x.0).unwrap() } else { i as u32 + 1 };
+            if i > 0 && rows[i - 1].1.priced_as != r.priced_as {
+                start = i;
+            }
+            let rank = if i > start && m.key(rows[i - 1].1) == m.key(r) { out[i - 1].0 } else { (i - start) as u32 + 1 };
             out.push((rank, *h, *r));
         }
         out
+    }
+
+    /// Ranking among the harnesses priced on the same model as this one.
+    pub fn peers(&self, metric: &str, harness: &str) -> Vec<(u32, &Harness, &Res)> {
+        let Some(p) = self.result(harness, metric).map(|r| r.priced_as.clone()) else { return vec![] };
+        self.ranking(metric).into_iter().filter(|x| x.2.priced_as == p).collect()
+    }
+
+    pub fn all_full(&self, metric: &str) -> bool {
+        let rs: Vec<&Res> = self.measured().iter().filter_map(|h| self.result(&h.id, metric)).collect();
+        rs.len() > 1 && rs.iter().all(|r| r.min == 1.0)
     }
 
     pub fn graded(&self) -> bool {
@@ -488,6 +549,18 @@ pub mod tests {
         let e = ed(&m("a", "higher"), &rs.join(","));
         assert_eq!(e.ranking("a")[0].1.id, "claude");
         assert!(e.ranking("missing").is_empty());
+    }
+
+    #[test]
+    fn dollars_never_rank_across_priced_models() {
+        // harness-bench 28/12: codex (GPT) and claude/pi/goose (Sonnet) must not share a ranking
+        let p = |x: &str| format!(r#","priced_as":"{x}""#);
+        let rs = [r("codex", "task_usd", 1, None, 0.001, &p("gpt-6.2-sol")), r("claude", "task_usd", 1, None, 0.03, &p("claude-sonnet-5-5")), r("pi", "task_usd", 1, None, 0.01, &p("claude-sonnet-5-5"))];
+        let e = ed(&m("task_usd", "lower"), &rs.join(","));
+        let k = |v: Vec<(u32, &Harness, &Res)>| v.iter().map(|x| (x.0, x.1.id.clone())).collect::<Vec<_>>();
+        assert_eq!(k(e.ranking("task_usd")), [(1, "pi".into()), (2, "claude".into()), (1, "codex".into())]);
+        assert_eq!(k(e.peers("task_usd", "claude")), [(1, "pi".into()), (2, "claude".into())]);
+        assert_eq!(k(e.peers("task_usd", "codex")), [(1, "codex".into())]);
     }
 
     #[test]

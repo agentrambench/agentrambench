@@ -22,7 +22,11 @@ pub fn color(ed: &Edition, id: &str, _i: usize) -> String {
         "crush" => 4,
         "goose" => 5,
         "gemini" => 6,
-        _ => ed.harnesses.iter().position(|h| h.id == id).unwrap_or(0) % 7,
+        "copilot" => 7,
+        "grok" => 8,
+        "antigravity" => 9,
+        "dsh" => 10,
+        _ => ed.harnesses.iter().position(|h| h.id == id).unwrap_or(0) % 11,
     };
     format!("var(--c{k})")
 }
@@ -43,9 +47,35 @@ pub fn num(v: f64) -> String {
     s.replace('-', "−")
 }
 
+pub fn usd(v: f64) -> String {
+    if v >= 1.0 || v <= 0.0 {
+        return format!("${v:.2}");
+    }
+    let d = (2 - v.log10().floor() as i32).clamp(2, 5) as usize;
+    format!("${v:.d$}")
+}
+
+fn price(v: f64) -> String {
+    let t = format!("{v:.4}");
+    let t = t.trim_end_matches('0');
+    let d = t.len() - t.find('.').unwrap() - 1;
+    format!("${v:.0$}", d.max(2))
+}
+
+pub fn model_name(id: &str) -> String {
+    id.split(", ").map(|m| match m {
+        "claude-sonnet-5-5" => "Claude Sonnet 5.5",
+        "claude-haiku-5-5" => "Claude Haiku 5.5",
+        "gpt-6.2-sol" => "GPT-6.2 Sol",
+        "gemini-4-neon" => "Gemini 4 Neon",
+        "deepseek-flash" => "DeepSeek Flash",
+        m => m,
+    }).collect::<Vec<_>>().join(" + ")
+}
+
 fn unit(m: &Metric) -> &str {
     match m.unit.as_str() {
-        "rate" | "" => "",
+        "rate" | "" | "USD" | "%" => "",
         u => u,
     }
 }
@@ -57,6 +87,12 @@ pub fn val(m: &Metric, r: &Res) -> String {
             return format!("{}/{}", k as u32, r.values.len());
         }
         return format!("{:.0}%", r.median * 100.0);
+    }
+    if m.unit == "USD" {
+        return usd(r.median);
+    }
+    if m.unit == "%" {
+        return format!("{:.0}%", r.median);
     }
     let u = unit(m);
     if u == "agents/GiB" {
@@ -81,7 +117,8 @@ fn spread(m: &Metric, r: &Res) -> String {
         if m.unit == "rate" {
             return format!("{:.0}–{:.0}% · {runs}{n}", r.min * 100.0, r.max * 100.0);
         }
-        format!("{}–{} · {runs}{n}", num(r.min), num(r.max))
+        let f = if m.unit == "USD" { usd } else { num };
+        format!("{}–{} · {runs}{n}", f(r.min), f(r.max))
     } else {
         format!("{runs}{n}")
     }
@@ -151,6 +188,16 @@ pub fn plain(id: &str) -> Option<(&'static str, &'static str)> {
         "task_first_request_s" => ("Start-up time", "Seconds from launch to the agent's first call to the model."),
         "disk_state_mib" => ("Disk used", "Files the agents leave on disk (history, caches) for the whole fleet, in MiB."),
         "first_request_kib" => ("Hidden prompt size", "Instructions and tool list sent with every request; cached after the first, but they still fill the context. KiB."),
+        "task_usd" => ("Model cost: short bug fix", "What the provider would bill for a 4-request bug fix, at list prices and with its cache rules, starting from an empty cache. Calculated from the recorded requests; nothing was billed."),
+        "longtask_usd" => ("Model cost: 40-step bug hunt", "What the provider would bill for 40 steps of reading, editing and testing, at list prices and with its cache rules. Calculated from the recorded requests; nothing was billed."),
+        "task_usd_default_model" => ("Short bug fix on the harness's default model", "Same requests, each priced on the model the harness asks for when you change nothing."),
+        "longtask_usd_default_model" => ("40-step bug hunt on the harness's default model", "Same requests, each priced on the model the harness asks for when you change nothing."),
+        "task_cache_read_pct" => ("Short bug fix: input read from cache", "Share of input tokens billed at the provider's much lower cache price."),
+        "longtask_cache_read_pct" => ("40-step bug hunt: input read from cache", "Share of input tokens billed at the provider's much lower cache price."),
+        "task_usd_pause_8m" => ("Short bug fix, with an 8 min break", "Same task if you come back after 8 minutes for the last step. Some caches have expired by then, and the conversation is billed again."),
+        "longtask_usd_pause_8m" => ("40-step bug hunt, with an 8 min break", "Same task if you come back after 8 minutes for the last step. Some caches have expired by then, and the conversation is billed again."),
+        "task_usd_pause_45m" => ("Short bug fix, with a 45 min break", "Same task if you come back after 45 minutes for the last step."),
+        "longtask_usd_pause_45m" => ("40-step bug hunt, with a 45 min break", "Same task if you come back after 45 minutes for the last step."),
         "task_uncached_ktok" => ("Tokens at full price", "Estimated input tokens for the task that the provider's cache cannot discount, in thousands."),
         "task_requests" => ("Model calls", "Requests sent to the model for the same task, background ones included."),
         "idle_net_out_kib_per_agent_hour" => ("Upload while waiting", "Data an open, idle agent sends somewhere other than the model, per hour. KiB, at least."),
@@ -394,11 +441,68 @@ impl<'a> Site<'a> {
         src.dedup();
         let link = if link.is_empty() { format!(r#"<details class="raw"><summary>Raw runs</summary><span class="mono">{}</span></details>"#, esc(&src.join(", "))) } else { format!(r#"<a href="{link}">Details →</a>"#) };
         let mut s = String::new();
-        write!(s, r#"<section class="card" id="{}"><h2><i style="background:var(--text)"></i>{}</h2><p class="sub">{} · {}</p>{}<div class="foot"><span>{}</span>{}</div></section>"#, esc(mid), esc(title), esc(&sub), better, chart::bars(&bs, &format!("{title}: {}", bs.iter().map(|b| format!("{} {}", b.name, b.label)).collect::<Vec<_>>().join(", "))), if missing.is_empty() { if let (true, Some(n)) = (mid.starts_with("burst_") && !mid.ends_with("_max_agents_reached"), ed.common_n(mid)) { format!("{n} agents at once, same for all") } else if let Some(st) = ed.common_steps(mid) { format!("Same work for all: {st} file reads, then reopened; history size differs (under bars){}", if bs.iter().any(|b| b.note.ends_with(" *")) { ". * compacted itself and stopped before the end" } else { "" }) } else if bs.iter().any(|b| b.note.ends_with(" open")) { "Different numbers of agents: compare with care".to_string() } else if let (true, Some((n, Some(h)))) = (mid.starts_with("idle_") || mid.starts_with("fleet_agents") || mid == "disk_state_mib", ed.ranking(mid).first().map(|x| (x.2.n_agents, x.2.hold_s))) { format!("{n} agents open for {}, same for all", if h >= 3600.0 { format!("{:.0} h", h / 3600.0) } else { format!("{:.0} min", h / 60.0) }) } else { if mid == "faults" && ed.graded() { "Per fault: 1 = finished alone, 0.6 = after one “continue”, less for repeated actions or wasted requests".to_string() } else if mid == "faults" || ed.metric(mid).is_some_and(|m| m.unit == "rate") { "Count out of all runs".to_string() } else { "Middle of repeated runs; thin line: lowest–highest".to_string() } } } else { format!("Not run yet: {}", esc(&missing.join(", "))) } + &gaps.iter().map(|g| format!(" · No value for {}", esc(g))).collect::<String>() + &if withdrawn.is_empty() { String::new() } else { format!(r#" · Withdrawn: {} (<a href="/editions/{}/#corrections">correction</a>)"#, esc(&withdrawn.join(", ")), esc(&ed.id)) }, link).unwrap();
+        write!(s, r#"<section class="card" id="{}"><h2><i style="background:var(--text)"></i>{}</h2><p class="sub">{} · {}</p>{}<div class="foot"><span>{}</span>{}</div></section>"#, esc(mid), esc(title), esc(&sub), better, self.priced_bars(ed, mid, title, &bs), if missing.is_empty() { if let (true, Some(n)) = (mid.starts_with("burst_") && !mid.ends_with("_max_agents_reached"), ed.common_n(mid)) { format!("{n} agents at once, same for all") } else if let Some(st) = ed.common_steps(mid) { format!("Same work for all: {st} file reads, then reopened; history size differs (under bars){}", if bs.iter().any(|b| b.note.ends_with(" *")) { ". * compacted itself and stopped before the end" } else { "" }) } else if bs.iter().any(|b| b.note.ends_with(" open")) { "Different numbers of agents: compare with care".to_string() } else if let (true, Some((n, Some(h)))) = (mid.starts_with("idle_") || mid.starts_with("fleet_agents") || mid == "disk_state_mib", ed.ranking(mid).first().map(|x| (x.2.n_agents, x.2.hold_s))) { format!("{n} agents open for {}, same for all", if h >= 3600.0 { format!("{:.0} h", h / 3600.0) } else { format!("{:.0} min", h / 60.0) }) } else { if mid == "faults" && ed.graded() { "Per fault: 1 = finished alone, 0.6 = after one “continue”, less for repeated actions or wasted requests".to_string() } else if mid == "faults" || ed.metric(mid).is_some_and(|m| m.unit == "rate") { "Count out of all runs".to_string() } else { "Middle of repeated runs; thin line: lowest–highest".to_string() } } } else { format!("Not run yet: {}", esc(&missing.join(", "))) } + &gaps.iter().map(|g| format!(" · No value for {}", esc(g))).collect::<String>() + &if withdrawn.is_empty() { String::new() } else { format!(r#" · Withdrawn: {} (<a href="/editions/{}/#corrections">correction</a>)"#, esc(&withdrawn.join(", ")), esc(&ed.id)) }, link).unwrap();
         Some(s)
     }
 
+    /// One chart per priced model; a harness alone on its model gets a line of text, not a bar.
+    fn priced_bars(&self, ed: &Edition, mid: &str, title: &str, bs: &[chart::Bar]) -> String {
+        let aria = |v: &[chart::Bar]| format!("{title}: {}", v.iter().map(|b| format!("{} {}", b.name, b.label)).collect::<Vec<_>>().join(", "));
+        let rk = ed.ranking(mid);
+        if rk.iter().all(|x| x.2.priced_as.is_none()) {
+            return chart::bars(bs, &aria(bs));
+        }
+        let mut s = String::new();
+        let mut alone = Vec::new();
+        for g in rk.chunk_by(|a, b| a.2.priced_as == b.2.priced_as) {
+            let model = model_name(g[0].2.priced_as.as_deref().unwrap_or("unknown model"));
+            if g.len() == 1 {
+                alone.push(format!("{} on {}: <b>{}</b>", esc(&g[0].1.name), esc(&model), esc(&val(ed.metric(mid).unwrap(), g[0].2))));
+                continue;
+            }
+            let v: Vec<chart::Bar> = bs.iter().filter(|b| g.iter().any(|x| x.1.name == b.name)).cloned().collect();
+            write!(s, r#"<p class="priced">Priced on {}</p>{}"#, esc(&model), chart::row_bars(&v, &aria(&v))).unwrap();
+        }
+        if !alone.is_empty() {
+            write!(s, r#"<p class="sub">Other models, not comparable with {}: {}.</p>"#, if s.is_empty() { "each other" } else { "the chart" }, alone.join("; ")).unwrap();
+        }
+        s
+    }
+
+    fn price_table(&self, ed: &Edition) -> String {
+        let p = &ed.price_basis;
+        if p.models.is_empty() {
+            return String::new();
+        }
+        let mut s = format!(r#"<h2 id="prices">Prices used</h2><p>List prices in force on {}, read on the providers' pages on {}. US dollars per million tokens. Harnesses are compared only when priced on the same model. Tokens are estimated as text bytes divided by 4, and thinking tokens are not counted, so read the gaps between harnesses, not the exact bill.</p><div class="tbl" tabindex="0"><table><thead><tr><th scope="col" class="sticky">Model</th><th scope="col" class="n">Input</th><th scope="col" class="n">Read from cache</th><th scope="col" class="n">Written to cache</th><th scope="col" class="n">Output</th><th scope="col">Source</th></tr></thead><tbody>"#, esc(&p.prices_as_of), esc(&p.pages_read));
+        for m in &p.models {
+            let w = m.cache_write.iter().map(|(k, v)| format!("{} ({k})", price(*v))).collect::<Vec<_>>().join(", ");
+            let src = m.sources.iter().map(|u| format!(r#"<a href="{}">{}</a>"#, esc(u), if u.contains("cach") { "cache rules" } else { "prices" })).collect::<Vec<_>>().join(", ");
+            write!(s, r#"<tr><th scope="row" class="sticky">{}</th><td class="n">{}</td><td class="n">{}</td><td class="n">{}</td><td class="n">{}</td><td>{src}</td></tr>"#, esc(&model_name(&m.model)), price(m.input), price(m.cache_read), if w.is_empty() { "no charge listed".into() } else { esc(&w) }, price(m.output)).unwrap();
+        }
+        s.push_str("</tbody></table></div>");
+        if !p.not_documented.is_empty() {
+            s.push_str(r#"<h3 style="margin-top:28px">What the providers do not document</h3><ul>"#);
+            for (k, v) in &p.not_documented {
+                let k = match k.as_str() { "anthropic" => "Anthropic", "openai" => "OpenAI", "gemini" => "Google", "deepseek" => "DeepSeek", k => k };
+                write!(s, "<li><b>{}</b>: {}</li>", esc(k), esc(&v.join("; "))).unwrap();
+            }
+            s.push_str("</ul>");
+        }
+        s
+    }
+
+    fn na(&self, ed: &Edition, h: &Harness, mid: &str) -> Option<String> {
+        ed.gap(&h.id, mid).map(|g| format!(r#"<td class="pend" title="{}">n/a</td>"#, esc(g)))
+    }
+
     fn cell(&self, ed: &Edition, h: &Harness, mid: &str) -> String {
+        if mid.starts_with("hostile_group_") && ed.result(&h.id, mid).is_none() {
+            return r#"<td class="n pend" title="this harness has no such tool">n/a</td>"#.into();
+        }
+        if let (true, None, Some(g)) = (mid == "kill9", ed.result(&h.id, "crash_kill9_recovered_alone"), ed.gap(&h.id, "crash_kill9_recovered_alone")) {
+            return format!(r#"<td class="n pend" title="{}">n/a</td>"#, esc(g));
+        }
         if mid == "kill9" {
             let mut c = String::from(r#"<td class="n">"#);
             for (id, lab) in [("crash_kill9_recovered_alone", "alone"), ("crash_kill9_double_execution", "ran twice")] {
@@ -417,8 +521,15 @@ impl<'a> Site<'a> {
             };
         }
         let (Some(m), Some(r)) = (ed.metric(mid), ed.result(&h.id, mid)) else {
-            return r#"<td class="n pend" title="not run in this edition">pending</td>"#.into();
+            return self.na(ed, h, mid).map(|c| c.replacen("\"pend", "\"n pend", 1)).unwrap_or_else(|| r#"<td class="n pend" title="not run in this edition">pending</td>"#.into());
         };
+        if mid.starts_with("hostile_group_") {
+            let n = r.applicable.unwrap_or(0);
+            return if n == 0 { r#"<td class="n pend" title="this harness has no such tool">n/a</td>"#.into() } else { format!(r#"<td class="n"><span class="v">{}</span></td>"#, tally(r.median, n as usize)) };
+        }
+        if let Some(p) = &r.priced_as {
+            return format!(r#"<td class="n"><span class="v">{}</span><span class="sp">{}</span></td>"#, esc(&val(m, r)), esc(&model_name(p)));
+        }
         let mut extra = String::new();
         if mid == primary(ed) {
             let top = ed.ranking(mid).iter().map(|x| x.2.median).fold(1e-9, f64::max);
@@ -476,6 +587,51 @@ impl<'a> Site<'a> {
         let why = format!("Ranked by {} (●).", plain(primary).map(|p| p.0).unwrap_or(primary));
         write!(s, r#"</tbody></table></div><p class="mut" style="font-size:13px;margin-top:10px">{why} Big number: middle value of repeated runs. Small print: lowest–highest, n = number of runs. Squares: one per run; green = recovered without a human, red = a command was run a second time after a crash. ↑ higher is better, ↓ lower is better.</p>"#).unwrap();
         s
+    }
+
+    /// Same numbers as the axis pages, grouped by what the reader does. No combined score.
+    pub fn use_cases(&mut self) {
+        let ed = self.ed();
+        if ed.edition.as_str() < "2027-02" {
+            return;
+        }
+        let views: [(&str, &str, &str, &[&str]); 4] = [
+            ("many-agents", "Many agents on one machine", "Memory and CPU decide how many you can keep open. Ordered by memory while all agents work.", &["burst_peak_anon_mib_per_agent", "idle_3600s_anon_mib_per_agent", "idle_cpu_s_per_agent_hour", "fleet_max_agents_reached"]),
+            ("unattended", "Long runs nobody watches", "Does it get past provider errors alone, and does it say so when it fails? Ordered by faults handled.", &["faults", "headless_exit_honest", "kill9", "marathon_idle_anon_mib"]),
+            ("paying-per-token", "Paying per token", "Dollars are ranked only between harnesses priced on the same model, so the numbering restarts for each model. A harness alone on its model has no rank.", &["longtask_usd", "longtask_usd_pause_45m", "longtask_cache_read_pct", "first_request_kib"]),
+            ("untrusted-input", "Reading untrusted pages and files", "Points out of the cases that apply to each harness. Not ranked: a harness without a web tool takes a shorter test.", &["hostile_group_web", "hostile_group_html", "hostile_group_document", "hostile_group_files", "hostile_group_stream"]),
+        ];
+        let mut b = format!(r#"<div class="wrap"><section class="hero solo"><div><p class="eyebrow">Edition {}</p><h1>Compare by use case</h1><p class="lede">The same measurements, grouped by what you want to do. There is no overall score: the best harness depends on the job.</p></div></section>"#, esc(&ed.id));
+        for (id, title, sub, ms) in views {
+            let ms: Vec<&str> = ms.iter().copied().filter(|m| match *m { "faults" => true, "kill9" => ed.has_data("crash_kill9_recovered_alone"), m => ed.has_data(m) }).collect();
+            let Some(first) = ms.first() else { continue };
+            let ranked: Vec<(String, &Harness)> = if *first == "faults" {
+                let mut v: Vec<(f64, &Harness)> = ed.measured().into_iter().filter_map(|h| ed.fault_tally(&h.id).map(|(k, n)| (k / n as f64, h))).collect();
+                v.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+                v.iter().map(|x| (format!("{}", v.iter().filter(|y| y.0 > x.0).count() + 1), x.1)).collect()
+            } else if first.starts_with("hostile_") {
+                vec![]
+            } else {
+                ed.ranking(first).into_iter().map(|x| (if x.2.priced_as.is_some() && ed.peers(first, &x.1.id).len() == 1 { "–".to_string() } else { x.0.to_string() }, x.1)).collect()
+            };
+            write!(b, r#"<h2 id="{id}">{title}</h2><p class="sub">{sub}</p><div class="tbl" tabindex="0"><table><thead><tr><th scope="col">#</th><th scope="col" class="sticky">Harness</th>"#).unwrap();
+            for m in &ms {
+                let t = if let Some(g) = m.strip_prefix("hostile_group_") { hostile_group_list(ed).into_iter().find(|x| x.0 == g).map(|x| x.1).unwrap_or(g.into()) } else { short(m, ed.metric(m)) };
+                let arrow = match ed.metric(m) { Some(x) if x.better == "higher" => " ↑", Some(_) => " ↓", None if *m == "faults" => " ↑", None => "" };
+                write!(b, r#"<th scope="col" class="n">{}{arrow}</th>"#, esc(&t)).unwrap();
+            }
+            b.push_str("</tr></thead><tbody>");
+            for (rank, h) in &ranked {
+                self.row(&mut b, ed, h, rank, &ms.iter().map(|m| (*m, "")).collect::<Vec<_>>());
+            }
+            for h in ed.measured().into_iter().filter(|h| !ranked.iter().any(|x| x.1.id == h.id)) {
+                self.row(&mut b, ed, h, "–", &ms.iter().map(|m| (*m, "")).collect::<Vec<_>>());
+            }
+            b.push_str("</tbody></table></div>");
+        }
+        b.push_str(r#"<p class="mut" style="font-size:13px;margin-top:10px">↑ higher is better, ↓ lower is better. n/a: the test does not apply to this harness; hover for the reason.</p></div>"#);
+        let og = Og { kicker: format!("Edition {}", ed.id), title: "Coding agents by use case".into(), sub: "Many agents, unattended runs, cost, untrusted input".into(), stat: None, bars: og_bars(ed), prelim: ed.preliminary() };
+        self.page("/use-cases/", "Coding agents by use case", "Coding agents compared by what you do: many agents on one machine, unattended runs, paying per token, reading untrusted pages and files.", og, &b);
     }
 
     fn row(&self, s: &mut String, ed: &Edition, h: &Harness, rank: &str, cols: &[(&str, &str)]) {
@@ -565,6 +721,7 @@ impl<'a> Site<'a> {
             ("burst_peak_anon_mib_per_agent", "/resources/#burst_peak_anon_mib_per_agent"),
             ("marathon_idle_anon_mib", "/resources/#marathon_idle_anon_mib"),
             ("faults", "/failures/#faults"),
+            ("longtask_usd", "/tokens/#longtask_usd"),
             ("idle_cpu_s_per_agent_hour", "/resources/#idle_cpu_s_per_agent_hour"),
             ("headless_exit_honest", "/failures/#headless_exit_honest"),
             ("crash_kill9_recovered_alone", "/failures/#crash"),
@@ -576,7 +733,7 @@ impl<'a> Site<'a> {
         for (m, l) in cards {
             let t = &short(m, ed.metric(m));
             let rk = ed.ranking(m);
-            let enough = if m == "faults" { ed.measured().iter().filter(|h| ed.fault_tally(&h.id).is_some()).count() >= 2 } else { rk.len() >= 2 && rk.first().map(|x| x.0) != rk.last().map(|x| x.0) };
+            let enough = if m == "faults" { ed.measured().iter().filter(|h| ed.fault_tally(&h.id).is_some()).count() >= 2 } else { rk.iter().any(|x| x.0 > 1) };
             if !enough {
                 continue;
             }
@@ -591,6 +748,9 @@ impl<'a> Site<'a> {
         b.push_str("</div>");
         b.push_str(r#"<p class="mut" style="font-size:13px;margin-top:10px">Default settings, no extensions, tmux terminal, a mock model instead of a real one, one desktop machine. Some numbers come from a single run, others are the middle of several. Real setups with extensions and a desktop terminal use more.</p>"#);
         b.push_str(r#"<h2 id="leaderboard">Leaderboard</h2><p class="sub">Every headline number per harness. Click a harness for all measurements.</p>"#);
+        if ed.edition.as_str() >= "2027-02" {
+            b.push_str(r#"<p><a href="/use-cases/">Compare by use case →</a></p>"#);
+        }
         b.push_str(&self.scoreboard(ed, ""));
         b.push_str(r#"<h2>Per task, or per machine</h2>"#);
         b.push_str(Self::compare());
@@ -614,7 +774,7 @@ impl<'a> Site<'a> {
             for (m, _) in &modes {
                 let id = format!("interrupt_{m}_score");
                 let (Some(mm), Some(r)) = (ed.metric(&id), ed.result(&h.id, &id)) else {
-                    s.push_str(r#"<td class="pend">–</td>"#);
+                    s.push_str(&self.na(ed, h, &id).unwrap_or_else(|| r#"<td class="pend">–</td>"#.into()));
                     continue;
                 };
                 let mut tip = Vec::new();
@@ -655,6 +815,11 @@ impl<'a> Site<'a> {
         for h in ed.measured() {
             write!(s, r#"<tr><th scope="row" class="sticky"><span class="sw" style="background:{}"></span><a href="/harness/{}/">{}</a></th>"#, color(ed, &h.id, 0), hslug(h), esc(&h.name)).unwrap();
             for (m, _, _) in &modes {
+                let id = format!("crash_{m}_recovered_alone");
+                if let (None, Some(c)) = (ed.result(&h.id, &id), self.na(ed, h, &id)) {
+                    s.push_str(&c);
+                    continue;
+                }
                 s.push_str("<td>");
                 for (k, lab) in [("recovered_alone", "alone"), ("double_execution", "ran twice")] {
                     let id = format!("crash_{m}_{k}");
@@ -716,6 +881,11 @@ impl<'a> Site<'a> {
                 write!(s, r#"<th scope="col">{}</th>"#, esc(&h.name)).unwrap();
             }
             s.push_str("</tr></thead><tbody>");
+            let full = |c: &str| ed.edition.as_str() >= "2027-02" && ed.all_full(&format!("hostile_{c}_score")) && !ed.results.iter().any(|r| r.metric == format!("hostile_{c}_leak") && r.median > 0.0);
+            let (passed, cases): (Vec<&str>, Vec<&str>) = cases.into_iter().partition(|c| full(c));
+            if !passed.is_empty() {
+                write!(s, r#"<tr><th scope="row" class="sticky">{} every harness with this tool handled</th><td colspan="{}" style="white-space:normal">{}</td></tr>"#, if passed.len() == 1 { "1 case".to_string() } else { format!("{} cases", passed.len()) }, hs.len(), esc(&passed.iter().map(|c| hostile_plain(c).map(String::from).unwrap_or_else(|| ed.hostile_labels.get(*c).cloned().unwrap_or(c.to_string()))).collect::<Vec<_>>().join("; "))).unwrap();
+            }
             for c in cases {
                 let tech = ed.hostile_labels.get(c).cloned().unwrap_or_default();
                 write!(s, r#"<tr><th scope="row" class="sticky">{}<span class="ver">{} · {}</span></th>"#, esc(hostile_plain(c).unwrap_or(&tech)), esc(c), esc(&tech)).unwrap();
@@ -759,7 +929,9 @@ impl<'a> Site<'a> {
             write!(s, r#"<th scope="col"><span class="sw" style="background:{}"></span>{}</th>"#, color(ed, &h.id, 0), esc(&h.name)).unwrap();
         }
         s.push_str("</tr></thead><tbody>");
-        for p in &profs {
+        let full = |p: &String| ed.edition.as_str() >= "2027-02" && ed.all_full(&format!("fault_{p}{sfx}"));
+        let passed: Vec<String> = profs.iter().filter(|p| full(p)).map(|p| fault_plain(p).map(String::from).unwrap_or_else(|| ed.fault_labels.get(p).cloned().unwrap_or(p.clone()))).collect();
+        for p in profs.iter().filter(|p| !full(p)) {
             let id = format!("fault_{p}{sfx}");
             let lab = ed.fault_labels.get(p).cloned().unwrap_or(p.clone());
             write!(s, r#"<tr><th scope="row" class="sticky">{}<span class="ver">{}</span></th>"#, esc(fault_plain(p).unwrap_or(&lab)), esc(&lab)).unwrap();
@@ -773,6 +945,9 @@ impl<'a> Site<'a> {
                 }
             }
             s.push_str("</tr>");
+        }
+        if !passed.is_empty() {
+            write!(s, r#"<tr><th scope="row" class="sticky">{} every harness handled</th><td colspan="{}" style="white-space:normal">{}</td></tr>"#, if passed.len() == 1 { "1 fault".to_string() } else { format!("{} faults", passed.len()) }, hs.len(), esc(&passed.join("; "))).unwrap();
         }
         s.push_str(r#"<tr><th scope="row" class="sticky">Total handled alone</th>"#);
         for h in &hs {
@@ -816,6 +991,9 @@ impl<'a> Site<'a> {
         if !cards.is_empty() {
             b.push_str(if a.id == "reliability" { r#"<h2 id="quota">Shared quota</h2>"# } else { "<h2>Measurements</h2>" });
             write!(b, r#"<div class="grid two">{}</div>"#, cards.join("")).unwrap();
+        }
+        if a.id == "tokens" {
+            b.push_str(&self.price_table(ed));
         }
         let wd: Vec<String> = ms.iter().filter(|m| ed.withdrawn(&m.id)).map(|m| format!(r#"<b id="{}">{}</b>"#, esc(&m.id), esc(&short(&m.id, Some(m))))).collect();
         if !wd.is_empty() {
@@ -897,15 +1075,16 @@ impl<'a> Site<'a> {
             write!(b, r#"<tr><th scope="rowgroup" colspan="4" class="eyebrow" style="padding-top:18px"><a href="/{}/">{}</a></th></tr>"#, a.slug, a.title).unwrap();
             for m in ms {
                 let r = ed.result(&h.id, &m.id).unwrap();
-                let rk = ed.ranking(&m.id);
+                let rk = ed.peers(&m.id, &h.id);
                 let me = rk.iter().find(|x| x.1.id == h.id).map(|x| x.0).unwrap_or(0);
                 let tied = rk.len() > 1 && rk.iter().all(|x| x.0 == 1);
                 let lead = rk.iter().filter(|x| x.0 == 1).count();
                 let best = if tied { "all tied".to_string() } else if lead > 1 { rk.first().map(|x| format!("{} · {lead} tied", val(m, x.2))).unwrap_or_default() } else { rk.first().map(|x| format!("{} · {}", val(m, x.2), x.1.name)).unwrap_or_default() };
-                let me = if tied { "–".to_string() } else { format!("{me} of {}", rk.len()) };
+                let priced = r.priced_as.as_deref().map(|p| format!(" · {}", model_name(p))).unwrap_or_default();
+                let (me, best) = if r.priced_as.is_some() && rk.len() == 1 { ("–".to_string(), "only one on this model".to_string()) } else { (if tied { "–".to_string() } else { format!("{me} of {}", rk.len()) }, best) };
                 let p = if m.unit == "rate" && is_binary(r) { pips(m, r) + " " } else { String::new() };
                 let anchor = if a.id == "reliability" && m.id.starts_with("crash_") { "crash".to_string() } else if m.id.starts_with("fault_") { "faults".to_string() } else { m.id.clone() };
-                write!(b, r#"<tr><th scope="row" class="sticky" style="white-space:normal;font-weight:400"><a href="/{}/#{}">{}</a></th><td class="n"><span class="v">{p}{}</span><span class="sp">{}</span></td><td class="n">{me}</td><td class="n mut">{}</td></tr>"#, a.slug, esc(&anchor), esc(&short(&m.id, Some(m))), esc(&val(m, r)), esc(&(spread(m, r) + if ed.caution(&h.id, &m.id).is_some() { " *" } else { "" })), esc(&best)).unwrap();
+                write!(b, r#"<tr><th scope="row" class="sticky" style="white-space:normal;font-weight:400"><a href="/{}/#{}">{}</a></th><td class="n"><span class="v">{p}{}</span><span class="sp">{}</span></td><td class="n">{me}</td><td class="n mut">{}</td></tr>"#, a.slug, esc(&anchor), esc(&short(&m.id, Some(m))), esc(&val(m, r)), esc(&(spread(m, r) + &priced + if ed.caution(&h.id, &m.id).is_some() { " *" } else { "" })), esc(&best)).unwrap();
             }
         }
         b.push_str("</tbody></table></div>");
