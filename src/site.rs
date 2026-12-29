@@ -65,7 +65,12 @@ fn price(v: f64) -> String {
 pub fn model_name(id: &str) -> String {
     id.split(", ").map(|m| match m {
         "claude-sonnet-5-5" => "Claude Sonnet 5.5",
+        "claude-sonnet-5-6" => "Claude Sonnet 5.6",
         "claude-haiku-5-5" => "Claude Haiku 5.5",
+        "gpt-6.3-astra" => "GPT-6.3 Astra",
+        "gemini-3.5-flash-lite" => "Gemini 3.5 Flash-Lite",
+        "gemini-3.8-flash" => "Gemini 3.8 Flash",
+        "gemini-3-flash-preview" => "Gemini 3 Flash Preview",
         "gpt-6.2-sol" => "GPT-6.2 Sol",
         "gemini-4-neon" => "Gemini 4 Neon",
         "deepseek-flash" => "DeepSeek Flash",
@@ -92,7 +97,7 @@ pub fn val(m: &Metric, r: &Res) -> String {
         return usd(r.median);
     }
     if m.unit == "%" {
-        return format!("{:.0}%", r.median);
+        return format!("{:.1}%", r.median);
     }
     let u = unit(m);
     if u == "agents/GiB" {
@@ -188,12 +193,12 @@ pub fn plain(id: &str) -> Option<(&'static str, &'static str)> {
         "task_first_request_s" => ("Start-up time", "Seconds from launch to the agent's first call to the model."),
         "disk_state_mib" => ("Disk used", "Files the agents leave on disk (history, caches) for the whole fleet, in MiB."),
         "first_request_kib" => ("Hidden prompt size", "Instructions and tool list sent with every request; cached after the first, but they still fill the context. KiB."),
-        "task_usd" => ("Model cost: short bug fix", "What the provider would bill for a 4-request bug fix, at list prices and with its cache rules, starting from an empty cache. Calculated from the recorded requests; nothing was billed."),
+        "task_usd" => ("Model cost: short bug fix", "What the provider would bill for a short bug fix (4 or 5 model calls), at list prices and with its cache rules, starting from an empty cache. Calculated from the recorded requests; nothing was billed."),
         "longtask_usd" => ("Model cost: 40-step bug hunt", "What the provider would bill for 40 steps of reading, editing and testing, at list prices and with its cache rules. Calculated from the recorded requests; nothing was billed."),
         "task_usd_default_model" => ("Short bug fix on the harness's default model", "Same requests, each priced on the model the harness asks for when you change nothing."),
         "longtask_usd_default_model" => ("40-step bug hunt on the harness's default model", "Same requests, each priced on the model the harness asks for when you change nothing."),
-        "task_cache_read_pct" => ("Short bug fix: input read from cache", "Share of input tokens billed at the provider's much lower cache price."),
-        "longtask_cache_read_pct" => ("40-step bug hunt: input read from cache", "Share of input tokens billed at the provider's much lower cache price."),
+        "task_cache_read_pct" => ("Short bug fix: input read from cache", "Share of input tokens billed at the provider's much lower cache price. A high share does not mean a low bill: a long hidden prompt raises it too."),
+        "longtask_cache_read_pct" => ("40-step bug hunt: input read from cache", "Share of input tokens billed at the provider's much lower cache price. A high share does not mean a low bill: a long hidden prompt raises it too."),
         "task_usd_pause_8m" => ("Short bug fix, with an 8 min break", "Same task if you come back after 8 minutes for the last step. Some caches have expired by then, and the conversation is billed again."),
         "longtask_usd_pause_8m" => ("40-step bug hunt, with an 8 min break", "Same task if you come back after 8 minutes for the last step. Some caches have expired by then, and the conversation is billed again."),
         "task_usd_pause_45m" => ("Short bug fix, with a 45 min break", "Same task if you come back after 45 minutes for the last step."),
@@ -481,6 +486,9 @@ impl<'a> Site<'a> {
             write!(s, r#"<tr><th scope="row" class="sticky">{}</th><td class="n">{}</td><td class="n">{}</td><td class="n">{}</td><td class="n">{}</td><td>{src}</td></tr>"#, esc(&model_name(&m.model)), price(m.input), price(m.cache_read), if w.is_empty() { "no charge listed".into() } else { esc(&w) }, price(m.output)).unwrap();
         }
         s.push_str("</tbody></table></div>");
+        if !p.note.is_empty() {
+            write!(s, r#"<p class="mut" style="font-size:14px;margin-top:10px">{}</p>"#, esc(&p.note)).unwrap();
+        }
         if !p.not_documented.is_empty() {
             s.push_str(r#"<h3 style="margin-top:28px">What the providers do not document</h3><ul>"#);
             for (k, v) in &p.not_documented {
@@ -1088,6 +1096,13 @@ impl<'a> Site<'a> {
             }
         }
         b.push_str("</tbody></table></div>");
+        for g in ed.not_measured.get(&h.id).into_iter().flat_map(|m| m.values()) {
+            let mut v: Vec<String> = g.metrics.iter().filter(|m| ed.metric(m).is_some_and(|x| x.headline) && ed.has_data(m)).map(|m| short(m, ed.metric(m))).collect();
+            v.dedup();
+            if !v.is_empty() {
+                write!(b, r#"<p class="mut" style="font-size:14px;margin-top:10px">Not measured ({}): {}.</p>"#, esc(&g.reason), esc(&v.join("; "))).unwrap();
+            }
+        }
         if let Some(n) = ed.metrics.iter().filter(|m| ed.result(&h.id, &m.id).is_some()).find_map(|m| ed.caution(&h.id, &m.id)) {
             write!(b, r#"<p class="mut" style="font-size:14px;margin-top:10px">* Recovery times: {} <a href="/editions/{}/#corrections">See the correction</a>.</p>"#, esc(n), esc(&ed.id)).unwrap();
         }

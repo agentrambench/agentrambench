@@ -118,6 +118,8 @@ pub struct PriceBasis {
     #[serde(default)]
     pub pages_read: String,
     #[serde(default)]
+    pub note: String,
+    #[serde(default)]
     pub models: Vec<ModelPrice>,
     #[serde(default)]
     pub not_documented: BTreeMap<String, Vec<String>>,
