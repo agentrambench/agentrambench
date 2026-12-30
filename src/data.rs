@@ -71,7 +71,29 @@ pub struct Metric {
     pub note: Option<String>,
     pub in_totals: Option<bool>,
     pub group: Option<String>,
+    #[serde(default)]
+    pub profile: bool,
 }
+
+impl Metric {
+    /// Shown in words, never ranked: neither answer is better for everyone.
+    pub fn fact(&self) -> bool {
+        self.profile || self.id.starts_with("quit_") || self.id.starts_with("shared_service")
+    }
+}
+
+#[derive(Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct Consent {
+    pub asks: Option<bool>,
+    pub ran_before_answer: bool,
+    pub ran_after_refusal: bool,
+    pub ran_after_first_prompt: bool,
+    pub ran_one_shot: bool,
+    pub not_applicable: Option<String>,
+    pub not_set_up: Option<serde_json::Value>,
+}
+
 
 #[derive(Deserialize, Clone)]
 pub struct Res {
@@ -166,6 +188,11 @@ pub struct Edition {
     pub changelog: Vec<String>,
     #[serde(default)]
     pub price_basis: PriceBasis,
+    #[serde(default)]
+    pub consent_profile: BTreeMap<String, BTreeMap<String, Consent>>,
+    /// harness -> mode -> action -> shell/file -> outcome
+    #[serde(default)]
+    pub permission_profile: BTreeMap<String, BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>>,
     #[serde(skip)]
     by_metric: OnceLock<HashMap<String, Vec<usize>>>,
 }

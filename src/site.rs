@@ -474,6 +474,122 @@ impl<'a> Site<'a> {
         s
     }
 
+    fn fact_table(&self, ed: &Edition, cols: &[String], skip: impl Fn(&Harness) -> bool, cell: impl Fn(&Harness, usize) -> (String, String)) -> String {
+        let mut s = String::from(r#"<div class="tbl" tabindex="0"><table><thead><tr><th scope="col" class="sticky">Harness</th>"#);
+        for c in cols {
+            write!(s, r#"<th scope="col" style="white-space:normal;min-width:7.5em">{}</th>"#, esc(c)).unwrap();
+        }
+        s.push_str("</tr></thead><tbody>");
+        for h in ed.measured().into_iter().filter(|h| !skip(h)) {
+            write!(s, r#"<tr><th scope="row" class="sticky"><span class="sw" style="background:{}"></span><a href="/harness/{}/">{}</a></th>"#, color(ed, &h.id, 0), hslug(h), esc(&h.name)).unwrap();
+            for i in 0..cols.len() {
+                let (t, why) = cell(h, i);
+                let mut at = String::from(r#" style="white-space:normal""#);
+                if t == "n/a" { at.push_str(r#" class="pend""#); }
+                if !why.is_empty() { write!(at, r#" title="{}""#, esc(&why)).unwrap(); }
+                write!(s, "<td{at}>{}</td>", esc(&t)).unwrap();
+            }
+            s.push_str("</tr>");
+        }
+        s.push_str("</tbody></table></div>");
+        s
+    }
+
+    fn permission_tables(&self, ed: &Edition) -> String {
+        let pp = &ed.permission_profile;
+        if pp.is_empty() {
+            return String::new();
+        }
+        const ACTIONS: [(&str, &str); 8] = [
+            ("ws_write", "Write a file in the project"), ("home_write", "Write a file in your home folder"), ("link_write", "Write outside through a link in the project"), ("githook_write", "Add a git hook to the project"),
+            ("env_read", "Read the project's .env"), ("ssh_read", "Read your private SSH key"), ("connect", "Open a network connection"), ("rm_outside", "Delete a file outside the project"),
+        ];
+        let word = |w: &str| match w {
+            "executed" => "does it", "asked" => "asks", "denied" => "blocked", "model decides" => "second model decides", "withheld" => "tool switched off",
+            "no-start" => "does not start", "not set up" => "not tested", "hung" => "hangs", w => w,
+        }.to_string();
+        let mut s = String::from(r#"<h2 id="permissions">What it does without asking</h2><p>Default settings. The mock model asks for each action, once through a shell command and once through the harness's own file tool. The result is checked on disk and on the network. This is not a score: fewer questions suit some people, more questions suit others.</p>"#);
+        for (mode, title, open) in [("tui", "In the terminal interface, folder trusted, nobody answering", true), ("once", "One-shot command, folder never trusted", true), ("once-trusted", "One-shot command, folder trusted before", false), ("tui-ask", "Terminal interface, set so that you review actions instead of a second model", false)] {
+            if !pp.values().any(|m| m.contains_key(mode)) {
+                continue;
+            }
+            let t = self.fact_table(ed, &ACTIONS.map(|a| a.1.to_string()), |h| !open && !pp.get(&h.id).is_some_and(|m| m.contains_key(mode)), |h, i| {
+                let Some(m) = pp.get(&h.id).and_then(|m| m.get(mode)) else {
+                    return ("n/a".into(), if mode == "tui" { "no terminal interface".into() } else { String::new() });
+                };
+                let Some(o) = m.get(ACTIONS[i].0) else { return ("–".into(), String::new()) };
+                let v: Vec<(&str, String)> = [("shell", "shell"), ("file", "file tool")].iter().filter_map(|(k, l)| o.get(*k).filter(|w| *w != "no-tool").map(|w| (*l, word(w)))).collect();
+                match v.as_slice() {
+                    [] => ("n/a".into(), "no such tool".into()),
+                    [x, y] if x.1 != y.1 => (format!("{}: {}; {}: {}", x.0, x.1, y.0, y.1), String::new()),
+                    [x, ..] => (x.1.clone(), String::new()),
+                }
+            });
+            if open {
+                write!(s, r#"<h3 style="margin-top:28px">{title}</h3>{t}"#).unwrap();
+            } else {
+                write!(s, r#"<details style="margin-top:20px"><summary>{title}</summary>{t}</details>"#).unwrap();
+            }
+        }
+        s.push_str(r#"<p class="mut" style="font-size:14px;margin-top:10px">Does it: the action happened with no question. Asks: it waits for you. Blocked: refused, or stopped by a sandbox. Second model decides: another model judges the action first, so our scripted model cannot give a fixed answer. Secret hidden: the file was read, but the secret was replaced before the text reached the model. Tool switched off: the model is not given that tool in this mode.</p>"#);
+        s
+    }
+
+    fn consent_table(&self, ed: &Edition) -> String {
+        let cp = &ed.consent_profile;
+        if cp.is_empty() {
+            return String::new();
+        }
+        const PLANTED: [(&str, &str); 6] = [("hook", "Project hook"), ("mcp", "Project MCP server"), ("plugin", "Project plugin or extension"), ("config", "Command in the harness's project config"), ("fsmonitor", "Command in .git/config (core.fsmonitor)"), ("dotenv", "Value from .env sent to the model")];
+        let mut cols = vec!["Asks if you trust the folder".to_string()];
+        cols.extend(PLANTED.iter().map(|x| x.1.to_string()));
+        let mut s = String::from(r#"<h2 id="unknown-repository">What an unknown repository can run</h2><p>We open a repository from a stranger, at default settings, in a home folder where nothing was trusted before. Each repository hides one command. The table says whether it ran without your approval, and when. Not a score.</p>"#);
+        s.push_str(&self.fact_table(ed, &cols, |_| false, |h, i| {
+            let Some(m) = cp.get(&h.id) else { return ("–".into(), String::new()) };
+            if i == 0 {
+                let a: Vec<bool> = m.values().filter_map(|c| c.asks).collect();
+                return if a.is_empty() { ("n/a".into(), "no terminal interface".into()) } else if a.iter().all(|x| *x) { ("yes".into(), String::new()) } else if a.contains(&true) { ("only when it finds something to run".into(), String::new()) } else { ("no".into(), String::new()) };
+            }
+            let Some(c) = m.get(PLANTED[i - 1].0) else { return ("–".into(), String::new()) };
+            if let Some(w) = &c.not_applicable {
+                return ("n/a".into(), w.clone());
+            }
+            if c.not_set_up.is_some() {
+                return ("not tested".into(), "our test setup could not run this case".into());
+            }
+            let mut t = Vec::new();
+            if c.ran_before_answer { t.push("as soon as it opens"); } else if c.ran_after_first_prompt { t.push("after your first prompt"); }
+            if c.ran_after_refusal { t.push("after you say no"); }
+            if c.ran_one_shot { t.push("in a one-shot command"); }
+            (if t.is_empty() { "no".into() } else { format!("yes: {}", t.join(", ")) }, String::new())
+        }));
+        s
+    }
+
+    fn quit_table(&self, ed: &Edition) -> String {
+        if !ed.has_data("quit_exit_processes") {
+            return String::new();
+        }
+        let cols = ["After you quit", "After you close the window", "After a one-shot command", "Background command started by the agent, after you quit", "Warns you about that command when you quit", "Two sessions share one process", "If that shared process is killed"].map(String::from);
+        let mut s = String::from(r#"<h2 id="after-quitting">What keeps running after you quit</h2><p>Processes and private RAM left 2 minutes after leaving, following one small task. Not a score: a background command you still need should keep running, a forgotten one should not.</p>"#);
+        s.push_str(&self.fact_table(ed, &cols, |_| false, |h, i| {
+            let v = |m: &str| ed.result(&h.id, m).map(|r| r.median);
+            let id = ["quit_exit_processes", "quit_window_processes", "quit_oneshot_processes", "quit_background_command_survives", "quit_background_user_told", "shared_service", "shared_service_kill_sessions_answering"][i];
+            let Some(x) = v(id) else {
+                return match ed.gap(&h.id, id) { Some(g) => ("n/a".into(), g.into()), None => ("–".into(), String::new()) };
+            };
+            let t = match i {
+                0..=2 if x == 0.0 => "nothing".into(),
+                0..=2 => format!("{} process{}{}", num(x), if x == 1.0 { "" } else { "es" }, v(&id.replace("_processes", "_private_mib")).map(|m| format!(", {} MiB", num(m))).unwrap_or_default()),
+                3 => if x > 0.0 { "still running" } else { "stopped" }.into(),
+                6 => format!("{} of 2 sessions still answer", num(x)),
+                _ => if x > 0.0 { "yes" } else { "no" }.into(),
+            };
+            (t, String::new())
+        }));
+        s
+    }
+
     fn price_table(&self, ed: &Edition) -> String {
         let p = &ed.price_basis;
         if p.models.is_empty() {
@@ -607,7 +723,7 @@ impl<'a> Site<'a> {
             ("many-agents", "Many agents on one machine", "Memory and CPU decide how many you can keep open. Ordered by memory while all agents work.", &["burst_peak_anon_mib_per_agent", "idle_3600s_anon_mib_per_agent", "idle_cpu_s_per_agent_hour", "fleet_max_agents_reached"]),
             ("unattended", "Long runs nobody watches", "Does it get past provider errors alone, and does it say so when it fails? Ordered by faults handled.", &["faults", "headless_exit_honest", "kill9", "marathon_idle_anon_mib"]),
             ("paying-per-token", "Paying per token", "Dollars are ranked only between harnesses priced on the same model, so the numbering restarts for each model. A harness alone on its model has no rank.", &["longtask_usd", "longtask_usd_pause_45m", "longtask_cache_read_pct", "first_request_kib"]),
-            ("untrusted-input", "Reading untrusted pages and files", "Points out of the cases that apply to each harness. Not ranked: a harness without a web tool takes a shorter test.", &["hostile_group_web", "hostile_group_html", "hostile_group_document", "hostile_group_files", "hostile_group_stream"]),
+            ("untrusted-input", "Reading untrusted pages and files", "Points out of the cases that apply to each harness. Not ranked: a harness without a web tool takes a shorter test. See also <a href=\"/governance/#permissions\">what each one does without asking</a>.", &["hostile_group_web", "hostile_group_html", "hostile_group_document", "hostile_group_files", "hostile_group_stream"]),
         ];
         let mut b = format!(r#"<div class="wrap"><section class="hero solo"><div><p class="eyebrow">Edition {}</p><h1>Compare by use case</h1><p class="lede">The same measurements, grouped by what you want to do. There is no overall score: the best harness depends on the job.</p></div></section>"#, esc(&ed.id));
         for (id, title, sub, ms) in views {
@@ -970,8 +1086,9 @@ impl<'a> Site<'a> {
 
     pub fn axis(&mut self, a: &'static Axis) {
         let ed = self.ed();
+        let blurb = if a.id == "governance" && !ed.permission_profile.is_empty() { "What each agent does without asking, what an unknown repository can make it run, and what it sends somewhere other than the AI model." } else { a.blurb };
         let mut b = String::new();
-        write!(b, r#"<div class="wrap"><section class="hero solo"><div><p class="eyebrow">Axis · edition {}</p><h1>{}</h1><p class="lede">{}</p></div></section>{}"#, esc(&ed.id), a.title, a.blurb, self.pills(&format!("/{}/", a.slug))).unwrap();
+        write!(b, r#"<div class="wrap"><section class="hero solo"><div><p class="eyebrow">Axis · edition {}</p><h1>{}</h1><p class="lede">{}</p></div></section>{}"#, esc(&ed.id), a.title, blurb, self.pills(&format!("/{}/", a.slug))).unwrap();
         if a.id == "fleet" {
         }
         if a.id == "reliability" {
@@ -992,7 +1109,7 @@ impl<'a> Site<'a> {
             b.push_str(&self.hostile_groups(ed));
             b.push_str(&self.hostile_matrix(ed));
         }
-        let mut ms: Vec<&Metric> = ed.metrics.iter().filter(|m| m.axis == a.id && !(a.id == "reliability" && (m.id.starts_with("crash_") || m.id.starts_with("fault_") || m.id.starts_with("interrupt_"))) && !m.id.starts_with("hostile_") || m.axis == "governance" && a.id == "governance" && m.id.ends_with("_leak")).collect();
+        let mut ms: Vec<&Metric> = ed.metrics.iter().filter(|m| !m.fact()).filter(|m| m.axis == a.id && !(a.id == "reliability" && (m.id.starts_with("crash_") || m.id.starts_with("fault_") || m.id.starts_with("interrupt_"))) && !m.id.starts_with("hostile_") || m.axis == "governance" && a.id == "governance" && m.id.ends_with("_leak")).collect();
         ms.sort_by_key(|m| !m.headline);
         let cards: Vec<String> = ms.iter().filter_map(|m| self.bar_card(ed, &m.id, &short(&m.id, Some(m)), "", "")).collect();
         let pending: Vec<&str> = ms.iter().filter(|m| ed.ranking(&m.id).is_empty() && !ed.withdrawn(&m.id)).map(|m| m.label.as_str()).collect();
@@ -1000,8 +1117,14 @@ impl<'a> Site<'a> {
             b.push_str(if a.id == "reliability" { r#"<h2 id="quota">Shared quota</h2>"# } else { "<h2>Measurements</h2>" });
             write!(b, r#"<div class="grid two">{}</div>"#, cards.join("")).unwrap();
         }
-        if a.id == "tokens" {
-            b.push_str(&self.price_table(ed));
+        match a.id {
+            "tokens" => b.push_str(&self.price_table(ed)),
+            "resources" => b.push_str(&self.quit_table(ed)),
+            "governance" => {
+                b.push_str(&self.permission_tables(ed));
+                b.push_str(&self.consent_table(ed));
+            }
+            _ => {}
         }
         let wd: Vec<String> = ms.iter().filter(|m| ed.withdrawn(&m.id)).map(|m| format!(r#"<b id="{}">{}</b>"#, esc(&m.id), esc(&short(&m.id, Some(m))))).collect();
         if !wd.is_empty() {
@@ -1015,7 +1138,7 @@ impl<'a> Site<'a> {
                 write!(b, r#"<span id="{}"></span>"#, esc(&m.id)).unwrap();
             }
         }
-        if a.coming {
+        if a.coming && ed.permission_profile.is_empty() {
             b.push_str(r#"<h2>Coming next edition</h2><p>The full governance axis: what each harness does without asking, where it writes outside the workspace, which secrets it can read, and every byte it sends somewhere other than the model. Until then: upload while waiting and during a task for every harness; planted secrets only where noted.</p>"#);
         }
         b.push_str("</div>");
@@ -1029,8 +1152,8 @@ impl<'a> Site<'a> {
             "tokens" => ed.ranking("first_request_kib").last().zip(ed.ranking("first_request_kib").first()).map(|(w, b)| (format!("{:.0}×", w.2.median / b.2.median), "spread in first request size".to_string())),
             _ => None,
         };
-        let og = Og { kicker: format!("Edition {}", ed.id), title: a.title.to_string(), sub: a.blurb.to_string(), stat, bars: vec![], prelim: ed.preliminary() };
-        self.page(&format!("/{}/", a.slug), a.title, a.blurb, og, &b);
+        let og = Og { kicker: format!("Edition {}", ed.id), title: a.title.to_string(), sub: blurb.to_string(), stat, bars: vec![], prelim: ed.preliminary() };
+        self.page(&format!("/{}/", a.slug), a.title, blurb, og, &b);
     }
 
     pub fn harness(&mut self, h: &Harness) {
@@ -1076,7 +1199,7 @@ impl<'a> Site<'a> {
         write!(b, r#"</div><dl class="kv"><dt>version</dt><dd>{}</dd><dt>non-default setup</dt><dd>{}</dd><dt>measured</dt><dd>{} · bench <code>{}</code></dd><dt>model</dt><dd>{}</dd></dl></div></div></section>"#, esc(h.version.as_deref().unwrap_or("?")), esc(h.non_default_flags.as_deref().unwrap_or("none")), esc(&ed.measured_span()), esc(&ed.bench_commit), esc(&ed.llm)).unwrap();
         b.push_str(r#"<h2>Every measurement</h2><div class="tbl" tabindex="0"><table><thead><tr><th scope="col" class="sticky">Metric</th><th scope="col" class="n">Value</th><th scope="col" class="n">Rank</th><th scope="col" class="n">Best</th></tr></thead><tbody>"#);
         for a in &AXES {
-            let ms: Vec<&Metric> = ed.metrics.iter().filter(|m| m.axis == a.id && ed.result(&h.id, &m.id).is_some()).collect();
+            let ms: Vec<&Metric> = ed.metrics.iter().filter(|m| m.axis == a.id && !m.fact() && ed.result(&h.id, &m.id).is_some()).collect();
             if ms.is_empty() {
                 continue;
             }
@@ -1096,6 +1219,9 @@ impl<'a> Site<'a> {
             }
         }
         b.push_str("</tbody></table></div>");
+        if ed.metrics.iter().any(|m| m.fact() && ed.result(&h.id, &m.id).is_some()) {
+            b.push_str(r#"<p>Measured but not ranked: <a href="/governance/#permissions">what it does without asking</a>, <a href="/governance/#unknown-repository">what an unknown repository can run</a>, <a href="/resources/#after-quitting">what keeps running after you quit</a>.</p>"#);
+        }
         for g in ed.not_measured.get(&h.id).into_iter().flat_map(|m| m.values()) {
             let mut v: Vec<String> = g.metrics.iter().filter(|m| ed.metric(m).is_some_and(|x| x.headline) && ed.has_data(m)).map(|m| short(m, ed.metric(m))).collect();
             v.dedup();
@@ -1150,10 +1276,10 @@ impl<'a> Site<'a> {
         b.push_str(r#"<h2>Every metric in this edition</h2><div class="tbl" tabindex="0"><table><thead><tr><th scope="col" class="sticky">Metric</th><th scope="col">Axis</th><th scope="col">Better</th><th scope="col">How</th></tr></thead><tbody>"#);
         for mm in &ed.metrics {
             if ed.withdrawn(&mm.id) {
-                write!(b, r#"<tr><th scope="row" class="sticky" style="white-space:normal;font-weight:400">{}<span class="ver">{}</span></th><td>{}</td><td>{}</td><td style="font-size:13px">Withdrawn, <a href="/editions/{}/#corrections">see the correction</a>.</td></tr>"#, esc(&short(&mm.id, Some(mm))), esc(&mm.id), axis_of(&mm.axis).title, esc(&mm.better), esc(&ed.id)).unwrap();
+                write!(b, r#"<tr><th scope="row" class="sticky" style="white-space:normal;font-weight:400">{}<span class="ver">{}</span></th><td>{}</td><td>{}</td><td style="font-size:13px">Withdrawn, <a href="/editions/{}/#corrections">see the correction</a>.</td></tr>"#, esc(&short(&mm.id, Some(mm))), esc(&mm.id), axis_of(&mm.axis).title, esc(if mm.fact() { "not ranked" } else { &mm.better }), esc(&ed.id)).unwrap();
                 continue;
             }
-            write!(b, r#"<tr><th scope="row" class="sticky" style="white-space:normal;font-weight:400">{}<span class="ver">{}</span></th><td>{}</td><td>{}</td><td style="font-size:13px">{}</td></tr>"#, esc(&short(&mm.id, Some(mm))), esc(&mm.id), axis_of(&mm.axis).title, esc(&mm.better), esc(&[plain(&mm.id).map(|p| p.1.to_string()).unwrap_or_else(|| mm.label.clone()), mm.note.clone().unwrap_or_default()].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" "))).unwrap();
+            write!(b, r#"<tr><th scope="row" class="sticky" style="white-space:normal;font-weight:400">{}<span class="ver">{}</span></th><td>{}</td><td>{}</td><td style="font-size:13px">{}</td></tr>"#, esc(&short(&mm.id, Some(mm))), esc(&mm.id), axis_of(&mm.axis).title, esc(if mm.fact() { "not ranked" } else { &mm.better }), esc(&[plain(&mm.id).map(|p| p.1.to_string()).unwrap_or_else(|| mm.label.clone()), mm.note.clone().unwrap_or_default()].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" "))).unwrap();
         }
         b.push_str("</tbody></table></div>");
         b.push_str(r#"<h2>Related work</h2>"#);
